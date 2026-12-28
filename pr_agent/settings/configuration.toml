@@ -484,6 +484,10 @@ jira_requirements_field = ""
 # arguments cannot change them.
 project_keys = ["*"]
 
+[gomodel]
+api_base = "" # OpenAI-compatible GoModel endpoint URL; required for gomodel/ models. See docs/docs/usage-guide/changing_a_model.md
+api_key = "" # GoModel API key; required only when the GoModel endpoint requires authentication. See docs/docs/usage-guide/changing_a_model.md
+
 [litellm]
 # use_client = false
 # drop_params = false

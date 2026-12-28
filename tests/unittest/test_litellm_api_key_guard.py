@@ -1859,9 +1859,10 @@ def test_noncallable_model_info_helper_does_not_silently_choose_transport(monkey
 def test_provider_environment_tables_cover_known_or_legacy_transports():
     # LiteLLM retains explicit transports for these providers outside provider_list.
     legacy_transports = {"aleph_alpha", "anyscale"}
+    request_aliases = {"gomodel"}
     known_providers = set(litellm.provider_list) | set(litellm_handler.JSONProviderRegistry.list_providers())
     for table in (litellm_handler.PROVIDER_API_KEY_ENV_VARS, litellm_handler.PROVIDER_API_BASE_ENV_VARS):
-        assert set(table) <= known_providers | legacy_transports
+        assert set(table) <= known_providers | legacy_transports | request_aliases
 
 
 def test_moved_provider_tables_remain_exposed_on_handler():

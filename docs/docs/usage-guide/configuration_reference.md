@@ -496,6 +496,16 @@ See [Ticket context](../core-abilities/fetching_ticket_context.md#jira-integrati
 | `project_keys` | ["*"] | Optional allowlist of Jira project keys, e.g. ["PROJ", "OPS"]. When non-empty, key-shaped text with another prefix ("SHA-256", "UTF-8", "ISO-8601") is dropped before any lookup, so it no longer costs an authenticated 404 each. Entries must be plain upper-case keys; a supplied list with no valid entry disables the lookup rather than widening it. Wildcard ["*"] (default) looks up every key found. An empty list ([]) disables Jira ticket lookups. Host-only, like jira_site and jira_api_email: repository settings and comment arguments cannot change them. |
 
 
+## `[gomodel]` {#gomodel}
+
+See [GoModel](../usage-guide/changing_a_model.md#gomodel).
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `api_base` | "" | OpenAI-compatible GoModel endpoint URL; required for gomodel/ models. See docs/docs/usage-guide/changing_a_model.md |
+| `api_key` | "" | GoModel API key; required only when the GoModel endpoint requires authentication. See docs/docs/usage-guide/changing_a_model.md |
+
+
 ## `[litellm]` {#litellm}
 
 See [Changing a model](../usage-guide/changing_a_model.md#changing-a-model-in-pr-agent).

@@ -61,7 +61,8 @@ Env-var contract (MOSAICO agent requirements are defined in the demonstrator's
 - `AGENT_CARD_HOST`, `AGENT_CARD_PORT` — see below; unset by default
 - `MODEL_MAX_TOKENS` (default `32000`) — token budget for models whose context size
   pr-agent does not already know
-- `LANGFUSE_HOST`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` — optional observability
+- `LANGFUSE_HOST`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` — optional Mosaico execution traces.
+  Model request and provider usage details are recorded by the GoModel gateway.
 
 Expect a card whose top level carries `name: "PR-Agent Solution Agent"` and `version` equal to
 the image tag's version (it is derived from the running build, never hand-maintained), with

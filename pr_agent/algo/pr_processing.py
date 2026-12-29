@@ -1034,8 +1034,11 @@ def _get_all_models(model_type: ModelType = ModelType.REGULAR) -> list[str]:
 
 
 def _get_all_deployments(all_models: list[str]) -> list[str]:
-    deployment_id = get_settings().get("openai.deployment_id", None)
-    fallback_deployments = get_settings().get("openai.fallback_deployments", [])
+    settings = get_settings()
+    deployment_id = settings.get("gomodel.deployment_id", None) or settings.get("openai.deployment_id", None)
+    fallback_deployments = settings.get("gomodel.fallback_deployments", None)
+    if not fallback_deployments:
+        fallback_deployments = settings.get("openai.fallback_deployments", [])
     if not isinstance(fallback_deployments, list) and fallback_deployments:
         fallback_deployments = [d.strip() for d in fallback_deployments.split(",")]
     if fallback_deployments:

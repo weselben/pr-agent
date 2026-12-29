@@ -15,6 +15,7 @@ from starlette_context import request_cycle_context
 from pr_agent.algo.model_routing import count_hunks, count_patch_chars, route_primary_model
 from pr_agent.algo.pr_processing import (
     FallbackEligibleError,
+    _get_all_deployments,
     retry_with_fallback_models,
 )
 from pr_agent.algo.run_details import get_run_details, init_run_details
@@ -29,6 +30,8 @@ _TRACKED_KEYS = (
     "config.fallback_models",
     "openai.deployment_id",
     "openai.fallback_deployments",
+    "gomodel.deployment_id",
+    "gomodel.fallback_deployments",
     "model_routing.enable",
     "model_routing.rules",
 )
@@ -65,6 +68,8 @@ def settings():
     s.set("config.fallback_models", ["fallback-1"])
     s.set("openai.deployment_id", None)
     s.set("openai.fallback_deployments", [])
+    s.set("gomodel.deployment_id", "")
+    s.set("gomodel.fallback_deployments", [])
     s.set("model_routing.enable", True)
     s.set("model_routing.rules", [
         {"max_hunks": 3, "model": "tiny-model"},
@@ -72,6 +77,16 @@ def settings():
     ])
     yield s
     restore_settings(snapshot)
+
+
+def test_gomodel_fallback_deployments_stay_paired_with_fallback_models(settings):
+    settings.set("gomodel.deployment_id", "azure-primary")
+    settings.set("gomodel.fallback_deployments", ["azure-fallback"])
+
+    assert _get_all_deployments(["azure/model-a", "azure/model-b"]) == [
+        "azure-primary",
+        "azure-fallback",
+    ]
 
 
 def _models_tried(git_provider, model_type=ModelType.REGULAR, fail=()):

@@ -502,13 +502,13 @@ class TestA2ARoundTripStubbedLLM:
           1. state == TASK_STATE_COMPLETED
           2. artifacts contains our canned-review marker text
         A revert of the add_artifact() call would break assertion 2 (non-vacuity)."""
-        import pr_agent.algo.ai_handlers.litellm_ai_handler as litellm_mod
+        import pr_agent.algo.ai_handlers.gomodel_ai_handler as gomodel_mod
 
         async def fake_chat_completion(self, model, system, user, temperature=0.2, **kwargs):
             return _CANNED_REVIEW_YAML, "stop"
 
         # Stub ONLY the LLM. Everything above it runs real.
-        monkeypatch.setattr(litellm_mod.LiteLLMAIHandler, "chat_completion", fake_chat_completion)
+        monkeypatch.setattr(gomodel_mod.GoModelAIHandler, "chat_completion", fake_chat_completion)
 
         from pr_agent.mosaico.server import build_app
         app = build_app()
@@ -538,12 +538,12 @@ class TestA2ARoundTripStubbedLLM:
 
         Non-vacuity: reverting Fix C (completing instead of failing on ok=False) would
         change this result to TASK_STATE_COMPLETED, flipping this test red."""
-        import pr_agent.algo.ai_handlers.litellm_ai_handler as litellm_mod
+        import pr_agent.algo.ai_handlers.gomodel_ai_handler as gomodel_mod
 
         async def fake_chat_completion(self, model, system, user, temperature=0.2, **kwargs):
             return _CANNED_REVIEW_YAML, "stop"
 
-        monkeypatch.setattr(litellm_mod.LiteLLMAIHandler, "chat_completion", fake_chat_completion)
+        monkeypatch.setattr(gomodel_mod.GoModelAIHandler, "chat_completion", fake_chat_completion)
 
         from pr_agent.mosaico.server import build_app
         app = build_app()

@@ -14,7 +14,7 @@ from starlette_context import context
 from pr_agent.agent.command_registry import COMMAND_SPECS
 from pr_agent.agent.request_policy import RequestOutcome, enforce_request_policy
 from pr_agent.algo.ai_handlers.base_ai_handler import BaseAiHandler
-from pr_agent.algo.ai_handlers.litellm_ai_handler import LiteLLMAIHandler
+from pr_agent.algo.ai_handlers.gomodel_ai_handler import GoModelAIHandler
 from pr_agent.algo.cli_args import CliArgs
 from pr_agent.algo.command_words import _split_command
 from pr_agent.algo.comment_identity import (
@@ -344,7 +344,7 @@ async def _serialize_command_initialization(pr_url):
 
 
 class PRAgent:
-    def __init__(self, ai_handler: partial[BaseAiHandler,] = LiteLLMAIHandler):
+    def __init__(self, ai_handler: partial[BaseAiHandler,] = GoModelAIHandler):
         self.ai_handler = ai_handler  # handler factory passed to each command when it is instantiated
 
     async def _create_command(self, command_class, pr_url, **kwargs):
@@ -357,7 +357,7 @@ class PRAgent:
             return command_class(pr_url, ai_handler=self.ai_handler, **kwargs)
 
         async with _serialize_command_initialization(pr_url):
-            if self.ai_handler is not LiteLLMAIHandler:
+            if self.ai_handler is not GoModelAIHandler:
                 # Injected factories may require the calling event loop.
                 return command_class(pr_url, ai_handler=self.ai_handler, **kwargs)
 

@@ -502,8 +502,16 @@ See [GoModel](../usage-guide/changing_a_model.md#gomodel).
 
 | Key | Default | Description |
 | --- | --- | --- |
-| `api_base` | "" | OpenAI-compatible GoModel endpoint URL; required for gomodel/ models. See docs/docs/usage-guide/changing_a_model.md |
-| `api_key` | "" | GoModel API key; required only when the GoModel endpoint requires authentication. See docs/docs/usage-guide/changing_a_model.md |
+| `api_base` | "" | OpenAI-compatible GoModel endpoint URL; required for all model requests. See [Changing a model](./changing_a_model.md#gomodel). |
+| `api_key` | "" | GoModel gateway API key; required only when the gateway requires authentication. |
+| `extra_headers` | {} | Host-owned headers sent to the GoModel gateway. |
+| `extra_body` | {} | Provider parameters sent through the gateway. Supported keys: `processing_mode`, `service_tier`, `chat_template_kwargs`, `thinking_token_budget`. |
+| `deployment_id` | "" | Optional default deployment name for GoModel's Azure provider. |
+| `fallback_deployments` | [] | Optional deployment IDs corresponding to `config.fallback_models`. |
+| `add_session_id_to_requests` | false | Send an `X-Session-Id` derived from the PR URL for GoModel request-log grouping. Host-owned. |
+| `force_streaming` | false | Stream all model responses; use when a model endpoint has incomplete non-streaming support. |
+| `turn_off_message_logging` | false | Omit prompts and responses from PR-Agent application logs. Does not change GoModel gateway request-log policy. Host-owned. |
+| `cache_control_injection_points` | [] | Optional Anthropic prompt-cache breakpoints, for example `[{ location = "message", role = "system" }]`. |
 
 
 ## `[litellm]` {#litellm}

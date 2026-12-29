@@ -27,8 +27,6 @@ def test_run_sets_config_branch_from_cli_flag():
         "pr_agent.cli.PRAgent",
         return_value=SimpleNamespace(handle_request=fake_handle_request),
     ), patch(
-        "pr_agent.cli.litellm_callbacks_registered", return_value=False,
-    ), patch(
         "pr_agent.cli.inject_artifact_context", return_value=None,
     ):
         cli.run(inargs=["--pr_url=https://github.com/a/b/pull/1", "--config-branch", "feature", "review"])
@@ -54,8 +52,6 @@ def test_run_sets_config_branch_from_env_var():
     ), patch(
         "pr_agent.cli.PRAgent",
         return_value=SimpleNamespace(handle_request=fake_handle_request),
-    ), patch(
-        "pr_agent.cli.litellm_callbacks_registered", return_value=False,
     ), patch(
         "pr_agent.cli.inject_artifact_context", return_value=None,
     ):
@@ -84,8 +80,6 @@ def test_run_whitespace_cli_branch_falls_back_to_env_var():
         "pr_agent.cli.PRAgent",
         return_value=SimpleNamespace(handle_request=fake_handle_request),
     ), patch(
-        "pr_agent.cli.litellm_callbacks_registered", return_value=False,
-    ), patch(
         "pr_agent.cli.inject_artifact_context", return_value=None,
     ):
         cli.run(inargs=["--pr_url=https://github.com/a/b/pull/1", "--config-branch", "   ", "review"])
@@ -112,8 +106,6 @@ def test_run_reconciles_config_branch_when_absent():
     ), patch(
         "pr_agent.cli.PRAgent",
         return_value=SimpleNamespace(handle_request=fake_handle_request),
-    ), patch(
-        "pr_agent.cli.litellm_callbacks_registered", return_value=False,
     ), patch(
         "pr_agent.cli.inject_artifact_context", return_value=None,
     ):

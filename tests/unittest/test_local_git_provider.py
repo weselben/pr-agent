@@ -468,7 +468,7 @@ def test_quiet_review_publishes_file_coverage(tmp_path, monkeypatch, coverage, o
 
     response = "review:\n  key_issues_to_review: []\n  security_concerns: 'No'\n"
     chat = AsyncMock(return_value=(response, "stop"))
-    monkeypatch.setattr("pr_agent.algo.ai_handlers.litellm_ai_handler.LiteLLMAIHandler.chat_completion", chat)
+    monkeypatch.setattr("pr_agent.algo.ai_handlers.gomodel_ai_handler.GoModelAIHandler.chat_completion", chat)
     monkeypatch.delenv("PR_AGENT_EXTRA_CONFIG_URL", raising=False)
     with safe_request_cycle_context({"settings": deepcopy(get_settings())}):
         settings = get_settings()

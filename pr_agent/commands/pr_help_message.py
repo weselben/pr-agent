@@ -9,10 +9,9 @@ from pathlib import Path, PurePosixPath
 
 from jinja2 import StrictUndefined, select_autoescape
 from jinja2.sandbox import SandboxedEnvironment
-from litellm import token_counter
 
 from pr_agent.algo.ai_handlers.base_ai_handler import BaseAiHandler
-from pr_agent.algo.ai_handlers.litellm_ai_handler import LiteLLMAIHandler
+from pr_agent.algo.ai_handlers.gomodel_ai_handler import GoModelAIHandler
 from pr_agent.algo.comment_identity import escape_hidden_markers
 from pr_agent.algo.gomodel import count_prompt_tokens_sync, get_cached_model_metadata, is_gomodel_model
 from pr_agent.algo.pr_processing import FallbackEligibleError, retry_with_fallback_models
@@ -30,6 +29,23 @@ DOCS_SITE_URL = "https://docs.pr-agent.ai"
 HELP_OUTPUT_TOKEN_RESERVE = 2_000
 MESSAGE_FRAMING_TOKEN_ALLOWANCE = 16
 REPLY_FRAMING_TOKEN_ALLOWANCE = 16
+
+
+def token_counter(model: str, messages: list[dict]) -> int:
+    """Best-effort local count used only when GoModel cannot count a prompt."""
+    encoder = TokenEncoder.get_token_encoder(model)
+    total = 0
+    for message in messages:
+        content = message.get("content", "")
+        if isinstance(content, str):
+            total += len(encoder.encode(content, disallowed_special=()))
+        elif isinstance(content, list):
+            total += sum(
+                len(encoder.encode(part.get("text", ""), disallowed_special=()))
+                for part in content
+                if isinstance(part, dict) and isinstance(part.get("text", ""), str)
+            )
+    return total + MESSAGE_FRAMING_TOKEN_ALLOWANCE * len(messages) + REPLY_FRAMING_TOKEN_ALLOWANCE
 TRUNCATION_MARKER = "\n...(truncated)\n"
 HELP_DOCS_RESOURCE = "_help_docs"
 HELP_DOCS_UNAVAILABLE_MESSAGE = (
@@ -170,7 +186,7 @@ def _load_help_docs_prompt() -> tuple[str, set[str]]:
 
 class PRHelpMessage:
     def __init__(self, pr_url: str, args=None,
-             ai_handler: partial[BaseAiHandler,] = LiteLLMAIHandler, return_as_string=False):
+             ai_handler: partial[BaseAiHandler,] = GoModelAIHandler, return_as_string=False):
         self.git_provider = get_git_provider_with_context(pr_url)
         self.question_str = self.parse_args(args)
         self.return_as_string = return_as_string
@@ -326,7 +342,7 @@ class PRHelpMessage:
             if isinstance(model_token_count, int) and not isinstance(model_token_count, bool) and model_token_count > 0:
                 return model_token_count
         except Exception as e:
-            get_logger().debug(f"Model-aware token counting failed for {model}: {e}")
+            get_logger().debug(f"Local model token count failed for {model}: {e}")
 
         get_logger().debug(f"Using a local token estimate for {model}")
         encoder = TokenEncoder.get_token_encoder(model)

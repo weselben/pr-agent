@@ -187,7 +187,7 @@ in the bundle directory gives one of two outcomes:
 
 - **The container stays `unhealthy` and registration never runs.** `/health` is a live LLM
   probe and returns `503` on bad or missing credentials — this is intended. Check
-  `API_BASE` / `API_KEY` / `MODEL_NAME`, not the compose file.
+  `API_BASE` (the GoModel gateway endpoint), `API_KEY` (the GoModel gateway key), and `MODEL_NAME`, not the compose file. Provider keys belong in GoModel.
 - **The agent registers but the reference agent never reaches it.** The advertised card URL is
   `localhost`; see the `AGENT_CARD_HOST` / `AGENT_CARD_PORT` warning above.
 - **The registration container itself cannot fetch the agent card.** `01-compose.sh` falls back

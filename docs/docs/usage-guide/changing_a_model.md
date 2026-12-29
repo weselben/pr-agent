@@ -957,36 +957,49 @@ If the relevant model doesn't appear [here](https://github.com/the-pr-agent/pr-a
 
 ### GoModel
 
-Set `config.model` to a GoModel model ID and configure the endpoint with the `[gomodel]` section:
+PR-Agent sends all model inference requests through GoModel. Configure the gateway endpoint once, then
+set `config.model` to a provider/model ID registered with GoModel. Provider credentials, including
+Gemini API keys, stay in GoModel; PR-Agent sends only its GoModel gateway key.
 
 ```toml
 [config]
-model = "gomodel/<model-id>"
+model = "gemini/<model-id>"
 fallback_models = []
-custom_model_max_tokens = 32000 # example; use the model or endpoint's supported input-token limit
 
 [gomodel]
-api_base = "<your-go model-endpoint>"
+api_base = "https://your-gomodel-host.example"
+api_key = "<your-gomodel-gateway-key>"
 ```
 
-Store the key in `.secrets.toml` when the endpoint requires authentication:
+Store `api_key` in `.secrets.toml` or set `GOMODEL_API_KEY` when the gateway requires authentication.
+Set `GOMODEL_API_BASE` to provide the endpoint through the environment instead of TOML. The endpoint
+is required for every model request, including `openai/...`, `anthropic/...`, and `gemini/...` models.
+Set provider credentials and routing in GoModel. Existing `gomodel/<model-id>` settings are accepted;
+PR-Agent strips that legacy prefix before sending the model ID to the gateway.
+
+GoModel gateway request logs can group calls by PR when session tagging is enabled. These settings are
+host-owned and cannot be changed by repository configuration:
 
 ```toml
 [gomodel]
-api_key = "<your-go model-key>"
+add_session_id_to_requests = true
+force_streaming = false
+turn_off_message_logging = false # PR-Agent application logs; GoModel gateway logs have their own policy
 ```
 
-You can supply the endpoint and key as `GOMODEL__API_BASE` and `GOMODEL__API_KEY`, or as
-`GOMODEL_API_BASE` and `GOMODEL_API_KEY`. GoModel requests use LiteLLM's
-`openai_like` transport; PR-Agent preserves the `gomodel/<model-id>` value for display and metadata.
+When moving an existing configuration, rename the gateway-facing LiteLLM options as follows:
 
-If an endpoint requires streaming, use the existing LiteLLM controls with the GoModel endpoint:
+| Existing key | GoModel key |
+| --- | --- |
+| `litellm.extra_headers` | `gomodel.extra_headers` |
+| `litellm.extra_body` | `gomodel.extra_body` |
+| `litellm.add_session_id_to_requests` | `gomodel.add_session_id_to_requests` |
+| `litellm.turn_off_message_logging` | `gomodel.turn_off_message_logging` |
+| `litellm.cache_control_injection_points` | `gomodel.cache_control_injection_points` |
+| `litellm.force_streaming_custom_llm_provider` and `litellm.force_streaming_api_base_substrings` | `gomodel.force_streaming` |
 
-```toml
-[litellm]
-force_streaming_custom_llm_provider = "openai_like"
-force_streaming_api_base_substrings = ["<endpoint-substring>"]
-```
+`config.num_retries` remains PR-Agent's retry count for rejected requests. GoModel's upstream provider
+retry policy is configured at the gateway; GoModel does not accept a per-request retry override.
 
 ## Dedicated parameters
 

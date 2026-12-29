@@ -1,7 +1,4 @@
-"""Maps MOSAICO's env-var contract onto pr-agent's Dynaconf settings and registers
-the Langfuse litellm callback. Every function is a no-op unless the corresponding
-MOSAICO env var is set: importing or calling apply_mosaico_env() with no MOSAICO env
-present changes nothing."""
+"""Maps MOSAICO's env-var contract onto PR-Agent's GoModel gateway settings."""
 import os
 
 from pr_agent.config_loader import get_settings
@@ -16,8 +13,6 @@ ENV_LANGFUSE_HOST = "LANGFUSE_HOST"
 DEFAULT_CUSTOM_MODEL_MAX_TOKENS = 32000
 ENV_LANGFUSE_PUBLIC_KEY = "LANGFUSE_PUBLIC_KEY"
 ENV_LANGFUSE_SECRET_KEY = "LANGFUSE_SECRET_KEY"
-LANGFUSE_CALLBACK_NAME = "langfuse_otel"
-LEGACY_LANGFUSE_CALLBACK = "langfuse"
 
 
 def langfuse_env_present() -> bool:
@@ -26,7 +21,7 @@ def langfuse_env_present() -> bool:
 
 
 def apply_mosaico_env() -> None:
-    """Idempotent. Call once at MOSAICO-server startup, BEFORE LiteLLMAIHandler() is
+    """Idempotent. Call once at MOSAICO-server startup, BEFORE GoModelAIHandler() is
     constructed. Does nothing when MOSAICO env is absent."""
     settings = get_settings()
     api_base = os.getenv(ENV_API_BASE)
@@ -34,9 +29,9 @@ def apply_mosaico_env() -> None:
     model_name = os.getenv(ENV_MODEL_NAME)
 
     if api_base:
-        settings.set("OPENAI.API_BASE", api_base)
+        settings.set("GOMODEL.API_BASE", api_base)
     if api_key:
-        settings.set("OPENAI.KEY", api_key)
+        settings.set("GOMODEL.API_KEY", api_key)
     if model_name:
         model = model_name if "/" in model_name else f"openai/{model_name}"
         settings.set("CONFIG.MODEL", model)
@@ -57,18 +52,8 @@ def apply_mosaico_env() -> None:
         settings.set("CONFIG.CUSTOM_MODEL_MAX_TOKENS", custom_max_tokens)
 
     if langfuse_env_present():
-        _register_langfuse_callback(settings)
+        get_logger().info(
+            "MOSAICO: Langfuse traces cover agent execution; GoModel records model requests at the gateway."
+        )
     else:
-        get_logger().info("MOSAICO: Langfuse env not fully set; LLM-call tracing disabled.")
-
-
-def _register_langfuse_callback(settings) -> None:
-    for key in ("LITELLM.SUCCESS_CALLBACK", "LITELLM.FAILURE_CALLBACK"):
-        # Drop the legacy 'langfuse' callback (incompatible with langfuse 3.x -> sdk_integration
-        # TypeError) and ensure exactly one 'langfuse_otel'.
-        current = [c for c in (settings.get(key, []) or []) if c != LEGACY_LANGFUSE_CALLBACK]
-        if LANGFUSE_CALLBACK_NAME not in current:
-            current.append(LANGFUSE_CALLBACK_NAME)
-        settings.set(key, current)
-    settings.set("LITELLM.ENABLE_CALLBACKS", True)
-    get_logger().info("MOSAICO: registered Langfuse litellm callback.")
+        get_logger().info("MOSAICO: Langfuse env not fully set; Langfuse trace export disabled.")

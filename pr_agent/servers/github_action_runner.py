@@ -17,21 +17,16 @@ from pr_agent.agent.pr_agent import (
     response_language_instructions,
 )
 from pr_agent.agent.request_policy import RequestOutcome, enforce_request_policy
-from pr_agent.algo.ai_handlers.litellm_helpers import (
-    DEFAULT_CALLBACK_TIMEOUT_SECONDS,
-    drain_litellm_callbacks,
-    litellm_callbacks_registered,
-)
 from pr_agent.algo.artifacts import inject_artifact_context as _inject_artifact_context
 from pr_agent.algo.run_details import command_failed, init_run_details
 from pr_agent.algo.setting_utils import _as_bool_setting, normalize_setting_list
 from pr_agent.commands.pr_description import PRDescription
 from pr_agent.commands.pr_reviewer import PRReviewer
 from pr_agent.config_loader import get_settings, safe_request_cycle_context
-from pr_agent.doctor import PROVIDER_AUTH_CORRECTIONS, missing_provider_key_env_vars
 from pr_agent.git_providers import get_git_provider_with_context
 from pr_agent.git_providers.github_provider import IncompletePullRequestFilesError
 from pr_agent.git_providers.utils import apply_host_settings, apply_repo_settings
+from pr_agent.gomodel_doctor import missing_provider_key_env_vars
 from pr_agent.log import get_logger, setup_logger
 from pr_agent.servers.github_common import (
     _reformat_quote_ask_command,
@@ -184,7 +179,7 @@ async def _run_auto_command(command_class, pr_url):
     _refresh_shared_provider(pr_url)
     _normalize_boolean_settings()
     try:
-        # Like PRAgent.handle_request: the LiteLLM handler reads pr_url from the log
+        # Like PRAgent.handle_request: the GoModel handler reads pr_url from the log
         # context to build the session id.
         with response_language_instructions(), get_logger().contextualize(pr_url=pr_url):
             result = await command_class(pr_url).run()
@@ -364,11 +359,9 @@ async def run_action():
         get_logger().info(f"Auto feedback is disabled, skipping {GITHUB_EVENT_NAME}: {pr_url=}")
         return
 
-    # Gate on the active provider's key after repo settings are applied (a repo-level
-    # .pr_agent.toml can select a different provider) but before model-backed commands run: carrying
-    # on with the placeholder only fails every call a full run later (#4195, #4324).
-    # Keyless providers defer to the run, as in `pr-agent doctor`; so do events with no
-    # PR, which have no repo settings to judge from. Bare static commands need no model key.
+    # Gate on the host's GoModel endpoint after repo settings are applied, but before model-backed
+    # commands run. Provider credentials are configured at the gateway; static settings commands
+    # and events without a PR do not need a model request.
     static_comment_command = (
         GITHUB_EVENT_NAME in ("issue_comment", "pull_request_review_comment")
         and isinstance(comment_body, str)
@@ -380,22 +373,17 @@ async def run_action():
         if (GITHUB_EVENT_NAME in ("pull_request", "pull_request_target", "workflow_run")
                 and enforce_request_policy(pr_url, provider=settings_provider) is False):
             return
-        _provider, env_var_names = missing_key
+        _gateway, env_var_names = missing_key
         # Raised, not printed, and rendered only from constant-table env var names and
         # static text: CodeQL's clear-text-logging sinks (logging/print/stderr) never
         # see anything derived near key handling, and the raise is not a sink itself.
-        correction = PROVIDER_AUTH_CORRECTIONS.get(env_var_names)
-        if correction is not None:
-            raise SystemExit(
-                f"Stopping before any command runs: {correction} 'pr-agent doctor' preflights the same check by hand."
-            )
         key_hint = (
             f"Set {' or '.join(env_var_names)} in this workflow's env."
             if env_var_names
             else "Replace the placeholder key in provider settings or workflow env."
         )
         raise SystemExit(
-            "Stopping before any command runs: no usable API key for the active model's provider. "
+            "Stopping before any command runs: the GoModel gateway endpoint is not configured. "
             f"{key_hint} "
             "'pr-agent doctor' preflights the same check by hand."
         )
@@ -665,7 +653,7 @@ def _action_settings_scope():
     """Scope a copy of the settings to the run and reset it on any exit, even when the run raises."""
     with safe_request_cycle_context({}):
         # Apply the trusted host layer (CONFIG.EXTRA_CONFIG_URL) to the process-wide settings the copy is taken
-        # from, so the options LiteLLM reads from them keep seeing it. Doing so inside the scope lets the run's
+        # from, so gateway-related host settings keep seeing it. Doing so inside the scope lets the run's
         # apply_repo_settings() calls reuse the fetched payload; repository overrides stay in the copy.
         try:
             apply_host_settings()
@@ -675,13 +663,8 @@ def _action_settings_scope():
         yield
 
 
-async def _run_action_and_drain():
-    """
-    Run the action, then flush litellm's deferred callbacks before the loop closes.
-
-    Wrapping here rather than at the end of run_action() covers its many early
-    returns too, and keeps run_action() itself free of teardown concerns.
-    """
+async def _run_action_in_scope():
+    """Run one request in its isolated settings scope."""
     status = _ActionStatus()
     token = _action_status.set(status)
 
@@ -689,16 +672,7 @@ async def _run_action_and_drain():
         # One request scope per run, as in the webhook servers and CLI, lets the run's commands share the
         # GitHub provider and its PR, commit and file-content caches instead of rebuilding them per command.
         with _action_settings_scope():
-            try:
-                await run_action()
-            finally:
-                if litellm_callbacks_registered():
-                    await drain_litellm_callbacks(
-                        get_settings().litellm.get(
-                            "callback_timeout_seconds",
-                            DEFAULT_CALLBACK_TIMEOUT_SECONDS,
-                        )
-                    )
+            await run_action()
     finally:
         _action_status.reset(token)
 
@@ -710,7 +684,7 @@ def main():
     # github_app is no longer imported here, so its JSON logging setup does not
     # run; configure logging explicitly so the level and analytics filter work.
     setup_logger(level=get_settings().get("CONFIG.LOG_LEVEL", "INFO"))
-    asyncio.run(_run_action_and_drain())
+    asyncio.run(_run_action_in_scope())
 
 
 if __name__ == '__main__':

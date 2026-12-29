@@ -175,21 +175,25 @@ class TokenHandler:
             system_prompt = append_protected_system_instructions(system_prompt)
             user_prompt = environment.from_string(user).render(vars)
             if gomodel_tokens.is_gomodel_model(self.model):
-                prompt_size = len(system_prompt.encode("utf-8")) + len(user_prompt.encode("utf-8"))
-                if prompt_size > self.CLAUDE_MAX_CONTENT_SIZE:
-                    get_logger().warning(
-                        "Content too large for provider token counting API, falling back to local estimate"
-                    )
-                else:
-                    try:
-                        remote_count = _await_coroutine(
-                            gomodel_tokens.count_prompt_tokens(self.model, system_prompt, user_prompt)
+                try:
+                    asyncio.get_running_loop()
+                except RuntimeError:
+                    prompt_size = len(system_prompt.encode("utf-8")) + len(user_prompt.encode("utf-8"))
+                    if prompt_size <= self.CLAUDE_MAX_CONTENT_SIZE:
+                        try:
+                            remote_count = _await_coroutine(
+                                gomodel_tokens.count_prompt_tokens(self.model, system_prompt, user_prompt)
+                            )
+                            if remote_count > 0:
+                                return remote_count
+                        except Exception as error:
+                            get_logger().warning(f"GoModel prompt token counting failed: {error}")
+                    else:
+                        get_logger().warning(
+                            "Content too large for provider token counting API, falling back to local estimate"
                         )
-                        if remote_count > 0:
-                            return remote_count
-                    except Exception as error:
-                        get_logger().warning(f"GoModel prompt token counting failed: {error}")
-                    get_logger().warning("Falling back from GoModel prompt counting to a local token estimate")
+                else:
+                    get_logger().debug("Using a local token estimate inside the active event loop")
             system_prompt_tokens = len(encoder.encode(system_prompt, disallowed_special=()))
             user_prompt_tokens = len(encoder.encode(user_prompt, disallowed_special=()))
             return system_prompt_tokens + user_prompt_tokens
@@ -359,7 +363,15 @@ class TokenHandler:
         """
         model_name = str(getattr(self, "model", None) or get_settings().config.model).lower()
 
-        accurate_count = _await_coroutine(self._acount_tokens(patch))
+        if gomodel_tokens.is_gomodel_model(self.model):
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                accurate_count = _await_coroutine(self._acount_tokens(patch))
+            else:
+                accurate_count = 0
+        else:
+            accurate_count = _await_coroutine(self._acount_tokens(patch))
         if accurate_count > 0:
             return accurate_count
         if ModelTypeValidator.is_openai_model(model_name) and get_settings().get("OPENAI.KEY"):

@@ -1,3 +1,4 @@
+import asyncio
 import copy
 import re
 from functools import partial
@@ -183,7 +184,9 @@ class PRHelpMessage:
     async def _prepare_prediction(self, model: str) -> dict | str:
         await prepare_model_token_limits(self.ai_handler, model)
         variables = copy.deepcopy(self.vars)
-        system_prompt, user_prompt, fitted_snippets = self._fit_prompts(variables, model)
+        system_prompt, user_prompt, fitted_snippets = await asyncio.to_thread(
+            self._fit_prompts, variables, model
+        )
         response, finish_reason = await self.ai_handler.chat_completion(
             model=model, temperature=get_settings().config.temperature, system=system_prompt, user=user_prompt)
         if finish_reason == "length":
@@ -241,7 +244,26 @@ class PRHelpMessage:
         output_tokens = 0
         if is_gomodel_model(model):
             metadata = get_cached_model_metadata(model)
-            output_tokens = metadata.max_output_tokens if metadata else 0
+            metadata_output_tokens = metadata.max_output_tokens if metadata else 0
+            requested_output_tokens = 0
+            get_output_token_limit = getattr(self.ai_handler, "get_output_token_limit", None)
+            if callable(get_output_token_limit):
+                try:
+                    requested_output_tokens = get_output_token_limit(model)
+                except Exception as e:
+                    get_logger().debug(f"Failed to resolve the GoModel output limit for {model}: {e}")
+            if requested_output_tokens <= 0:
+                requested_output_tokens = self._coerce_output_token_limit(
+                    get_settings().config.get("max_output_tokens", 0)
+                )
+            if requested_output_tokens > 0:
+                output_tokens = (
+                    min(requested_output_tokens, metadata_output_tokens)
+                    if metadata_output_tokens > 0
+                    else requested_output_tokens
+                )
+            else:
+                output_tokens = metadata_output_tokens
         else:
             get_output_token_reserve = getattr(self.ai_handler, "get_output_token_reserve", None)
             if callable(get_output_token_reserve):

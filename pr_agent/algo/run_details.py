@@ -244,11 +244,10 @@ def record_ai_call(usage=None, model: str | None = None, cost_usd=None) -> None:
     if usage is not None:
         add_token_usage(usage)
     cost = _as_decimal_cost(cost_usd)
-    fallback_cost = _as_decimal_cost(cost_usd, allow_zero=True)
-    if cost is None and is_gomodel_model(model) and not fallback_cost:
-        # GoModel's usage.cost=0 marks a priced free request; unlike LiteLLM,
-        # zero is known there rather than a substitute for unavailable pricing.
-        cost = _as_decimal_cost(_read_usage_cost(usage), allow_zero=True)
+    if is_gomodel_model(model):
+        usage_cost = _as_decimal_cost(_read_usage_cost(usage), allow_zero=True)
+        if usage_cost is not None:
+            cost = usage_cost
     if cost is not None:
         details.total_cost_usd += cost
         details.known_cost_call_count += 1

@@ -1,3 +1,4 @@
+import asyncio
 import copy
 import math
 import os
@@ -511,16 +512,24 @@ class PRHelpDocs:
 
             #First, check if the text is not too long to even query the LLM provider:
             max_allowed_txt_input = get_maximal_text_input_length_for_token_count_estimation()
-            invoke_llm_just_with_headings = self._trim_docs_input(docs_prompt_to_send_to_model, max_allowed_txt_input,
-                                                                  only_return_if_trim_needed=True)
+            invoke_llm_just_with_headings = await asyncio.to_thread(
+                self._trim_docs_input,
+                docs_prompt_to_send_to_model,
+                max_allowed_txt_input,
+                only_return_if_trim_needed=True,
+            )
             if invoke_llm_just_with_headings:
                 # Avoid ranking a subset when cleaning alone makes all documentation fit.
                 cleaned_docs_prompt = aggregate_documentation_files_for_prompt_contents({
                     path: _clean_markdown_content_preserving_fences(content)
                     for path, content in docs_filepath_to_contents.items()
                 })
-                if cleaned_docs_prompt and not self._trim_docs_input(
-                        cleaned_docs_prompt, max_allowed_txt_input, only_return_if_trim_needed=True):
+                if cleaned_docs_prompt and not await asyncio.to_thread(
+                    self._trim_docs_input,
+                    cleaned_docs_prompt,
+                    max_allowed_txt_input,
+                    only_return_if_trim_needed=True,
+                ):
                     docs_prompt_to_send_to_model = cleaned_docs_prompt
                 else:
                     docs_prompt_to_send_to_model = await self._rank_docs_and_return_them_as_prompt(
@@ -743,8 +752,12 @@ class PRHelpDocs:
                 aggregate_documentation_files_for_prompt_contents(docs_filepath_to_contents,
                                                                   return_just_headings=True))
             # Verify list of headings does not exceed limits - trim it if it does.
-            docs_prompt_to_send_to_model = self._trim_docs_input(docs_prompt_to_send_to_model, max_allowed_txt_input,
-                                                                 only_return_if_trim_needed=False)
+            docs_prompt_to_send_to_model = await asyncio.to_thread(
+                self._trim_docs_input,
+                docs_prompt_to_send_to_model,
+                max_allowed_txt_input,
+                only_return_if_trim_needed=False,
+            )
             if not docs_prompt_to_send_to_model:
                 get_logger().error("_trim_docs_input returned an empty result.")
                 return ""
@@ -768,7 +781,12 @@ class PRHelpDocs:
             valid_file_paths = [doc_file_paths[idx] for idx in valid_indices]
             selected_docs_dict = {path: docs_filepath_to_contents[path] for path in valid_file_paths}
             docs_prompt = aggregate_documentation_files_for_prompt_contents(selected_docs_dict)
-            if not self._trim_docs_input(docs_prompt, max_allowed_txt_input, only_return_if_trim_needed=True):
+            if not await asyncio.to_thread(
+                self._trim_docs_input,
+                docs_prompt,
+                max_allowed_txt_input,
+                only_return_if_trim_needed=True,
+            ):
                 return docs_prompt
 
             selected_docs_dict = {
@@ -778,9 +796,13 @@ class PRHelpDocs:
             docs_prompt_to_send_to_model = docs_prompt
 
             # Check if the updated list of documents does not exceed limits and trim if it does:
-            docs_prompt_to_send_to_model = self._trim_docs_input(docs_prompt_to_send_to_model, max_allowed_txt_input,
-                                                                 only_return_if_trim_needed=False,
-                                                                 already_cleaned=True)
+            docs_prompt_to_send_to_model = await asyncio.to_thread(
+                self._trim_docs_input,
+                docs_prompt_to_send_to_model,
+                max_allowed_txt_input,
+                only_return_if_trim_needed=False,
+                already_cleaned=True,
+            )
             if not docs_prompt_to_send_to_model:
                 get_logger().error("_trim_docs_input returned an empty result.")
                 return ""

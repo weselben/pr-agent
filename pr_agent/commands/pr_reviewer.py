@@ -10,7 +10,7 @@ from openai import APIError
 from pydantic import ValidationError
 
 from pr_agent.algo.ai_handlers.base_ai_handler import BaseAiHandler
-from pr_agent.algo.ai_handlers.litellm_ai_handler import LiteLLMAIHandler
+from pr_agent.algo.ai_handlers.gomodel_ai_handler import GoModelAIHandler
 from pr_agent.algo.artifacts import get_artifact_context, prompt_boundary_markers, resolve_artifact_path
 from pr_agent.algo.auto_approval import approval_allowed
 from pr_agent.algo.chunk_runner import run_chunk_batch
@@ -363,7 +363,7 @@ class PRReviewer:
     _keep_review_failure_notices = False
 
     def __init__(self, pr_url: str, args: list = None,
-                 ai_handler: partial[BaseAiHandler,] = LiteLLMAIHandler, alias_notice: str = ""):
+                 ai_handler: partial[BaseAiHandler,] = GoModelAIHandler, alias_notice: str = ""):
         """
         Initialize the PRReviewer object with the necessary attributes and objects to review a pull request.
 

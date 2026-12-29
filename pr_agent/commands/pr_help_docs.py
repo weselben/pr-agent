@@ -11,7 +11,7 @@ from jinja2 import StrictUndefined
 from jinja2.sandbox import SandboxedEnvironment
 
 from pr_agent.algo.ai_handlers.base_ai_handler import BaseAiHandler
-from pr_agent.algo.ai_handlers.litellm_ai_handler import LiteLLMAIHandler
+from pr_agent.algo.ai_handlers.gomodel_ai_handler import GoModelAIHandler
 from pr_agent.algo.comment_identity import escape_hidden_markers
 from pr_agent.algo.pr_processing import (
     OUTPUT_BUFFER_TOKENS_HARD_THRESHOLD,
@@ -436,7 +436,7 @@ class PredictionPreparator:
 
 
 class PRHelpDocs:
-    def __init__(self, ctx_url, ai_handler: partial[BaseAiHandler,] = LiteLLMAIHandler,
+    def __init__(self, ctx_url, ai_handler: partial[BaseAiHandler,] = GoModelAIHandler,
              args: tuple[str] = None, return_as_string: bool = False):
         try:
             self.ctx_url = ctx_url

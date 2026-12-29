@@ -1,0 +1,298 @@
+"""Focused tests for the direct GoModel OpenAI-compatible chat client."""
+
+from types import SimpleNamespace
+
+import httpx
+import openai
+import pytest
+
+from pr_agent.algo.ai_handlers import gomodel_ai_handler
+
+
+class FakeConfig:
+    def __init__(self, values=None):
+        self.values = values or {}
+
+    def get(self, key, default=None):
+        return self.values.get(key, default)
+
+
+class FakeSettings:
+    def __init__(self, settings=None, config=None):
+        self.config = FakeConfig(config)
+        self.values = settings or {}
+
+    def get(self, key, default=None):
+        return self.values.get(key, default)
+
+
+class FakeCompletions:
+    def __init__(self, responses=()):
+        self.responses = list(responses)
+        self.calls = []
+
+    async def create(self, **kwargs):
+        self.calls.append(kwargs)
+        if not self.responses:
+            return None
+        response = self.responses.pop(0)
+        if isinstance(response, BaseException):
+            raise response
+        return response
+
+
+class FakeChatClient:
+    def __init__(self, responses=()):
+        self.chat = SimpleNamespace(completions=FakeCompletions(responses))
+        self.init_args = {}
+
+
+class FakeStream:
+    def __init__(self, chunks=(), usage=None):
+        self.chunks = list(chunks)
+        self.usage = usage
+        self.closed = False
+
+    def __aiter__(self):
+        async def iterate():
+            for chunk in self.chunks:
+                yield chunk
+            yield SimpleNamespace(choices=[], usage=self.usage)
+
+        return iterate()
+
+    async def aclose(self):
+        self.closed = True
+
+
+@pytest.fixture
+def fake_settings(monkeypatch):
+    settings = FakeSettings(
+        settings={
+            "gomodel.api_base": "https://go-model-endpoint.test",
+            "gomodel.api_key": "safe-key",
+            "GOMODEL.TURN_OFF_MESSAGE_LOGGING": True,
+            "LITELLM.TURN_OFF_MESSAGE_LOGGING": True,
+        },
+        config={
+            "num_retries": 1,
+            "reasoning_effort": "low",
+            "repetition_penalty": 0.3,
+            "max_output_tokens": 250,
+            "add_user_to_requests": False,
+            "custom_reasoning_model": False,
+            "no_temperature_models": [],
+        },
+    )
+    monkeypatch.setattr(gomodel_ai_handler, "get_settings", lambda: settings)
+    monkeypatch.setattr(gomodel_ai_handler, "global_settings", settings)
+    return settings
+
+
+def _completion_message(content=None, tool_calls=None):
+    return SimpleNamespace(content=content, tool_calls=tool_calls)
+
+
+def _completion_response(content="ok", tool_calls=None, finish_reason="stop", usage=None):
+    choice = SimpleNamespace(
+        message=_completion_message(content=content, tool_calls=tool_calls),
+        finish_reason=finish_reason,
+    )
+    return SimpleNamespace(choices=[choice], usage=usage)
+
+
+def _stream_chunk(content=None, finish_reason=None, usage=None):
+    delta = SimpleNamespace(content=content)
+    choice = SimpleNamespace(delta=delta, finish_reason=finish_reason)
+    return SimpleNamespace(choices=[choice], usage=usage)
+
+
+def _patch_client(monkeypatch, responses=()):
+    client = FakeChatClient(responses)
+
+    def factory(**kwargs):
+        client.init_args = kwargs
+        return client
+
+    monkeypatch.setattr(gomodel_ai_handler, "AsyncOpenAI", factory)
+    return client
+
+
+@pytest.mark.asyncio
+async def test_direct_client_preserves_provider_selectors(fake_settings, monkeypatch):
+    client = _patch_client(monkeypatch, [_completion_response("ok")])
+    handler = gomodel_ai_handler.GoModelAIHandler()
+
+    await handler.chat_completion("chatgpt/gpt-4o", "system", "user")
+
+    payload = client.chat.completions.calls[0]
+    assert payload["model"] == "chatgpt/gpt-4o"
+    assert client.init_args["base_url"] == "https://go-model-endpoint.test/v1"
+    assert client.init_args["max_retries"] == 0
+    assert "custom_llm_provider" not in payload
+
+
+@pytest.mark.asyncio
+async def test_legacy_gomodel_prefix_is_stripped(fake_settings, monkeypatch):
+    client = _patch_client(monkeypatch, [_completion_response("ok")])
+    handler = gomodel_ai_handler.GoModelAIHandler()
+
+    await handler.chat_completion("gomodel/gemini/gemini-3.8-pro", "system", "user")
+
+    payload = client.chat.completions.calls[0]
+    assert payload["model"] == "gemini/gemini-3.8-pro"
+
+
+@pytest.mark.asyncio
+async def test_request_maps_special_fields_into_extra_body(fake_settings, monkeypatch):
+    client = _patch_client(monkeypatch, [_completion_response("ok")])
+    handler = gomodel_ai_handler.GoModelAIHandler()
+
+    await handler.chat_completion("openai/gpt-4o", "system", "user")
+
+    payload = client.chat.completions.calls[0]
+    assert payload["max_tokens"] == 250
+    assert payload["extra_body"]["reasoning_effort"] == "low"
+    assert payload["extra_body"]["repetition_penalty"] == 0.3
+    assert "reasoning" not in payload
+    assert "repetition_penalty" not in payload
+
+
+@pytest.mark.asyncio
+async def test_request_forwards_tool_and_response_format_options(fake_settings, monkeypatch):
+    client = _patch_client(monkeypatch, [_completion_response("ok")])
+    handler = gomodel_ai_handler.GoModelAIHandler()
+    tools = [{"type": "function", "function": {"name": "noop", "parameters": {}}}]
+
+    await handler.chat_completion(
+        "openai/gpt-4o",
+        "system",
+        "user",
+        tools=tools,
+        tool_choice="auto",
+        parallel_tool_calls=True,
+        response_format={"type": "json_object"},
+    )
+
+    payload = client.chat.completions.calls[0]
+    assert payload["tools"] == tools
+    assert payload["tool_choice"] == "auto"
+    assert payload["parallel_tool_calls"] is True
+    assert payload["response_format"] == {"type": "json_object"}
+
+
+@pytest.mark.asyncio
+async def test_tool_only_response_is_normalized_without_empty_content_error(fake_settings, monkeypatch):
+    tool_calls = [{"id": "call-1", "type": "function", "function": {"name": "noop", "arguments": "{}"}}]
+    _patch_client(
+        monkeypatch,
+        [_completion_response(content=None, tool_calls=tool_calls, finish_reason="tool_calls")],
+    )
+    handler = gomodel_ai_handler.GoModelAIHandler()
+
+    response, finish_reason = await handler.chat_completion("openai/gpt-4o", "system", "user")
+
+    assert finish_reason == "tool_calls"
+    assert '"tool_calls"' in response
+
+
+@pytest.mark.asyncio
+async def test_streaming_request_and_response(fake_settings, monkeypatch):
+    fake_settings.values["gomodel.force_streaming"] = True
+    chunks = [_stream_chunk(content="stream", finish_reason="stop")]
+    stream_response = FakeStream(
+        chunks,
+        usage=SimpleNamespace(prompt_tokens=4, completion_tokens=2, total_tokens=6),
+    )
+    client = _patch_client(monkeypatch, [stream_response])
+    handler = gomodel_ai_handler.GoModelAIHandler()
+
+    response, finish_reason = await handler.chat_completion("openai/gpt-4o", "system", "user")
+
+    payload = client.chat.completions.calls[0]
+    assert payload["stream"] is True
+    assert payload["stream_options"] == {"include_usage": True}
+    assert response == "stream"
+    assert finish_reason == "stop"
+    assert stream_response.closed is True
+
+
+@pytest.mark.asyncio
+async def test_rate_limit_error_is_retried(fake_settings, monkeypatch):
+    request = httpx.Request("POST", "https://go-model-endpoint.test/v1/chat/completions")
+    error = openai.RateLimitError(
+        "rate limit",
+        response=httpx.Response(429, request=request),
+        body=None,
+    )
+    client = _patch_client(monkeypatch, [error, _completion_response("ok")])
+    handler = gomodel_ai_handler.GoModelAIHandler()
+
+    response, finish_reason = await handler.chat_completion("openai/gpt-4o", "system", "user")
+
+    assert response == "ok"
+    assert finish_reason == "stop"
+    assert len(client.chat.completions.calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_request_scoped_settings_are_reflected_on_new_requests(fake_settings, monkeypatch):
+    client = _patch_client(
+        monkeypatch,
+        [_completion_response("ok"), _completion_response("ok")],
+    )
+    handler = gomodel_ai_handler.GoModelAIHandler()
+    created_clients = []
+
+    def factory(**kwargs):
+        client.init_args = kwargs
+        created_clients.append(dict(kwargs))
+        return client
+
+    monkeypatch.setattr(gomodel_ai_handler, "AsyncOpenAI", factory)
+    await handler.chat_completion("openai/gpt-4o", "system", "user")
+    fake_settings.values["gomodel.api_base"] = "https://go-model-endpoint-2.test"
+    fake_settings.values["gomodel.api_key"] = "safe-key-2"
+    await handler.chat_completion("openai/gpt-4o", "system", "user")
+
+    assert created_clients[0]["base_url"] == "https://go-model-endpoint.test/v1"
+    assert created_clients[1]["base_url"] == "https://go-model-endpoint-2.test/v1"
+    assert created_clients[1]["api_key"] == "safe-key-2"
+
+
+@pytest.mark.asyncio
+async def test_environment_aliases_resolve_endpoint_and_key(monkeypatch):
+    settings = FakeSettings(
+        settings={"GOMODEL.TURN_OFF_MESSAGE_LOGGING": True},
+        config={"num_retries": 1, "max_output_tokens": 128},
+    )
+    monkeypatch.setattr(gomodel_ai_handler, "get_settings", lambda: settings)
+    monkeypatch.setattr(gomodel_ai_handler, "global_settings", settings)
+    monkeypatch.setenv("GOMODEL_API_BASE", "https://go-model-endpoint-env.test")
+    monkeypatch.setenv("GOMODEL_API_KEY", "safe-env-key")
+    client = _patch_client(monkeypatch, [_completion_response("ok")])
+    handler = gomodel_ai_handler.GoModelAIHandler()
+
+    await handler.chat_completion("gomodel/openai/gpt-4o", "system", "user")
+
+    assert client.init_args["base_url"] == "https://go-model-endpoint-env.test/v1"
+    assert client.init_args["api_key"] == "safe-env-key"
+
+
+@pytest.mark.asyncio
+async def test_missing_endpoint_fails_before_client_creation(fake_settings, monkeypatch):
+    fake_settings.values["gomodel.api_base"] = ""
+    client = _patch_client(monkeypatch)
+    handler = gomodel_ai_handler.GoModelAIHandler()
+
+    with pytest.raises(ValueError, match="GoModel api_base is required"):
+        await handler.chat_completion("openai/gpt-4o", "system", "user")
+
+    assert client.chat.completions.calls == []
+
+
+def test_message_logging_uses_gomodel_setting_only(fake_settings):
+    assert gomodel_ai_handler.message_logging_disabled(fake_settings) is True
+
+    fake_settings.values["GOMODEL.TURN_OFF_MESSAGE_LOGGING"] = False
+    assert gomodel_ai_handler.message_logging_disabled(fake_settings) is False

@@ -12,7 +12,7 @@ from jinja2.sandbox import SandboxedEnvironment
 from litellm import token_counter
 
 from pr_agent.algo.ai_handlers.base_ai_handler import BaseAiHandler
-from pr_agent.algo.ai_handlers.litellm_ai_handler import LiteLLMAIHandler
+from pr_agent.algo.ai_handlers.gomodel_ai_handler import GoModelAIHandler
 from pr_agent.algo.comment_identity import escape_hidden_markers
 from pr_agent.algo.gomodel import count_prompt_tokens_sync, get_cached_model_metadata, is_gomodel_model
 from pr_agent.algo.pr_processing import FallbackEligibleError, retry_with_fallback_models
@@ -170,7 +170,7 @@ def _load_help_docs_prompt() -> tuple[str, set[str]]:
 
 class PRHelpMessage:
     def __init__(self, pr_url: str, args=None,
-             ai_handler: partial[BaseAiHandler,] = LiteLLMAIHandler, return_as_string=False):
+             ai_handler: partial[BaseAiHandler,] = GoModelAIHandler, return_as_string=False):
         self.git_provider = get_git_provider_with_context(pr_url)
         self.question_str = self.parse_args(args)
         self.return_as_string = return_as_string

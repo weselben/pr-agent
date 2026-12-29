@@ -1,0 +1,596 @@
+import hashlib
+import json
+import math
+import os
+import re
+from urllib.parse import urlparse
+
+import aiohttp
+import httpx
+import openai
+from openai import AsyncOpenAI
+from tenacity import RetryCallState, retry, retry_if_exception, wait_random_exponential
+
+from pr_agent.algo import STREAMING_REQUIRED_MODELS
+from pr_agent.algo.ai_handlers.base_ai_handler import BaseAiHandler
+from pr_agent.algo.instruction_context import append_protected_system_instructions
+from pr_agent.algo.run_details import record_ai_call
+from pr_agent.algo.setting_utils import _as_bool_setting
+from pr_agent.config_loader import get_settings, global_settings
+from pr_agent.log import get_logger
+
+KEYLESS_GOMODEL_API_KEY = "gomodel-keyless"
+MODEL_RETRIES = 2
+MAX_RETRY_AFTER_SECONDS = 30
+_PROCESS_SESSION_ID = f"pr-agent-{hashlib.sha256(__name__.encode()).hexdigest()[:16]}"
+_IMAGE_HEAD_TIMEOUT_SECONDS = 5
+_IMAGE_NOT_ALIVE_MESSAGE = (
+    "The image link is not [alive](img_path).\n"
+    "Please repost the original image as a comment, and send the question again with 'quote reply' "
+    "(see [instructions](https://docs.pr-agent.ai/commands/ask/#ask-on-images))."
+)
+
+
+def message_logging_disabled(settings=None) -> bool:
+    """Whether prompts and responses are omitted from PR-Agent debug logs."""
+    key = "GOMODEL.TURN_OFF_MESSAGE_LOGGING"
+    active_settings = settings or get_settings()
+    return (
+        _as_bool_setting(global_settings.get(key, False), setting_name=key)
+        or _as_bool_setting(active_settings.get(key, False), setting_name=key)
+    )
+
+
+def _coerce_positive_int(value, default=0):
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return default
+    return parsed if parsed > 0 else default
+
+
+def _model_matches_setting(model: str, values) -> bool:
+    if not isinstance(values, (list, tuple, set)):
+        values = [values]
+    normalized = model.lower()
+    return any(
+        normalized == str(value).lower() or normalized.endswith(f"/{str(value).lower()}")
+        for value in values
+    )
+
+
+def _normalize_api_base(api_base: str) -> str:
+    normalized = api_base.rstrip("/")
+    if normalized.rsplit("/", 1)[-1].lower() != "v1":
+        normalized = f"{normalized}/v1"
+    return normalized
+
+
+def _go_model_settings(settings=None):
+    active_settings = settings or get_settings()
+    api_base = (
+        active_settings.get("gomodel.api_base", None)
+        or active_settings.get("GOMODEL.API_BASE", None)
+        or os.environ.get("GOMODEL_API_BASE")
+    )
+    api_key = (
+        active_settings.get("gomodel.api_key", None)
+        or active_settings.get("GOMODEL.API_KEY", None)
+        or os.environ.get("GOMODEL_API_KEY")
+    )
+    if not api_base:
+        raise ValueError("GoModel api_base is required; set [gomodel] api_base")
+    return str(api_base), api_key
+
+
+def _response_headers(exc):
+    headers = getattr(exc, "response_headers", None) or getattr(exc, "headers", None)
+    if isinstance(headers, dict):
+        return headers
+    response = getattr(exc, "response", None)
+    return getattr(response, "headers", None)
+
+
+def _retry_after_seconds(exc):
+    headers = _response_headers(exc)
+    if not headers:
+        return None
+    value = next((value for key, value in headers.items() if key.lower() == "retry-after"), None)
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(seconds) or seconds <= 0 or seconds > MAX_RETRY_AFTER_SECONDS:
+        return None
+    return seconds
+
+
+def _is_rejected_request(exc: BaseException) -> bool:
+    """Identify transient provider failures that may succeed on a replay."""
+    if not isinstance(exc, openai.APIError):
+        return False
+    if isinstance(exc, openai.APITimeoutError):
+        return False
+    if isinstance(exc, openai.RateLimitError):
+        return True
+    status_code = getattr(exc, "status_code", None)
+    if isinstance(status_code, int) and status_code >= 500:
+        return True
+    cause = exc.__cause__ or exc.__context__
+    while cause is not None:
+        if isinstance(cause, httpx.TransportError) and not isinstance(cause, httpx.TimeoutException):
+            return True
+        cause = cause.__cause__ or cause.__context__
+    return False
+
+
+def _stop_same_model_retries(retry_state: RetryCallState) -> bool:
+    if _is_rejected_request(retry_state.outcome.exception()):
+        return retry_state.attempt_number > _coerce_positive_int(
+            get_settings().config.get("num_retries", None), 4
+        )
+    return retry_state.attempt_number >= MODEL_RETRIES
+
+
+def _same_model_retry_wait(retry_state: RetryCallState) -> float:
+    exc = retry_state.outcome.exception()
+    if not _is_rejected_request(exc):
+        return 0
+    retry_after = _retry_after_seconds(exc)
+    if retry_after is not None:
+        return retry_after
+    return wait_random_exponential(multiplier=1, max=20)(retry_state)
+
+
+def _message_content(message) -> str:
+    content = getattr(message, "content", None)
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for part in content:
+            if isinstance(part, dict):
+                text = part.get("text", None)
+                if isinstance(text, str):
+                    parts.append(text)
+            elif isinstance(getattr(part, "text", None), str):
+                parts.append(part.text)
+        return "".join(parts)
+    if content is None:
+        return ""
+    return str(content)
+
+
+def _stream_delta_content(delta):
+    content = getattr(delta, "content", None)
+    if isinstance(content, str):
+        return content
+    return _message_content(delta)
+
+
+class EmptyTruncatedResponseError(openai.APIError):
+    """The model returned no content because it exhausted the output budget."""
+
+
+class GoModelAIHandler(BaseAiHandler):
+    """Send all inference traffic to a GoModel OpenAI-compatible gateway."""
+
+    def __init__(self):
+        pass
+
+    @property
+    def _settings(self):
+        return get_settings()
+
+    @property
+    def deployment_id(self):
+        return self._settings.get("gomodel.deployment_id", None)
+
+    def prompt_cache_active(self, model: str, *, prompt_tokens: int | None = None) -> bool:
+        return False
+
+    @staticmethod
+    def _is_gomodel_request(model: str) -> bool:
+        return isinstance(model, str) and model.startswith("gomodel/")
+
+    @staticmethod
+    def _gateway_model(model: str) -> str:
+        if not isinstance(model, str) or not model.strip():
+            raise ValueError("GoModel model ID is required")
+        model = model.strip()
+        if GoModelAIHandler._is_gomodel_request(model):
+            model = model.removeprefix("gomodel/")
+        if not model:
+            raise ValueError("GoModel model ID was not resolved; use gomodel/<model-id>")
+        return model
+
+    def _requires_streaming(self, model: str) -> bool:
+        return _model_matches_setting(model, STREAMING_REQUIRED_MODELS)
+
+    @staticmethod
+    def _message_content(message):
+        content = getattr(message, "content", None)
+        if isinstance(content, str):
+            return content
+        if isinstance(content, list):
+            parts = []
+            for part in content:
+                if isinstance(part, dict):
+                    text = part.get("text", None)
+                    if isinstance(text, str):
+                        parts.append(text)
+                elif isinstance(getattr(part, "text", None), str):
+                    parts.append(part.text)
+            return "".join(parts)
+        if content is None:
+            return ""
+        return str(content)
+
+    @staticmethod
+    def _response_content(message):
+        content = GoModelAIHandler._message_content(message)
+        if content and not content.isspace():
+            return content
+        tool_calls = getattr(message, "tool_calls", None)
+        if tool_calls:
+            return json.dumps({"type": "tool_calls", "tool_calls": tool_calls})
+        return content
+
+    @staticmethod
+    def _capture_log_context(probe_key: str, message: str) -> dict:
+        probe = object()
+        captured_extra = []
+
+        def capture_logs(logged_message):
+            extra = logged_message.record.get("extra") or {}
+            if extra.get(probe_key) is not probe:
+                return
+            captured_extra.append({
+                key: extra[key] for key in ("command", "pr_url") if extra.get(key) is not None
+            })
+
+        handler_id = get_logger().add(capture_logs)
+        try:
+            get_logger().debug(message, **{probe_key: probe})
+        finally:
+            get_logger().remove(handler_id)
+        return captured_extra[0] if captured_extra else {}
+
+    def _request_session_id(self) -> str:
+        context = self._capture_log_context("session_id_probe", "Capturing the request context")
+        pr_url = context.get("pr_url")
+        if not isinstance(pr_url, str) or not pr_url:
+            return _PROCESS_SESSION_ID
+        parsed = urlparse(pr_url)
+        raw = f"{parsed.netloc.rpartition('@')[2]}{parsed.path}" if parsed.netloc else pr_url
+        slug = re.sub(r"[^A-Za-z0-9_-]+", "-", raw)
+        slug = re.sub(r"-{2,}", "-", slug).strip("-_").lower()
+        if not slug:
+            return _PROCESS_SESSION_ID
+        digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+        prefix = "pr-agent-"
+        slug_budget = 128 - len(prefix) - len(digest) - 1
+        slug = slug[:slug_budget].rstrip("-_")
+        return f"{prefix}{slug}-{digest}"
+
+    def _request_user_field(self) -> str:
+        context = self._capture_log_context("user_field_probe", "Capturing the user field context")
+        if not context:
+            return ""
+        for key, max_len in (("command", 30), ("pr_url", 200)):
+            value = context.get(key)
+            if isinstance(value, str) and len(value) > max_len:
+                context[key] = value[:max_len]
+        return json.dumps(context, separators=(",", ":"))
+
+    def build_request_messages(
+        self,
+        model: str,
+        system_prompt: str,
+        user_prompt: str,
+        *,
+        image_path: str | None = None,
+    ) -> list[dict]:
+        system_prompt = append_protected_system_instructions(system_prompt)
+        combine_prompts = bool(self._settings.config.get("custom_reasoning_model", False))
+        if combine_prompts:
+            user_prompt = f"{system_prompt}\n\n\n{user_prompt}"
+            content: str | list[dict] = user_prompt
+            if image_path:
+                content = [
+                    {"type": "text", "text": user_prompt},
+                    {"type": "image_url", "image_url": {"url": image_path}},
+                ]
+            return [{"role": "user", "content": content}]
+
+        user_content: str | list[dict] = user_prompt
+        if image_path:
+            user_content = [
+                {"type": "text", "text": user_prompt},
+                {"type": "image_url", "image_url": {"url": image_path}},
+            ]
+        return [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_content},
+        ]
+
+    def _build_payload(
+        self,
+        model: str,
+        messages: list[dict],
+        temperature: float,
+        *,
+        stream: bool = False,
+        tools=None,
+        tool_choice=None,
+        parallel_tool_calls=None,
+        response_format=None,
+        request_extra_body=None,
+    ) -> dict:
+        payload = {"model": model, "messages": messages}
+        no_temperature_models = self._settings.config.get("no_temperature_models", []) or []
+        if not _model_matches_setting(model, no_temperature_models):
+            payload["temperature"] = temperature
+        max_output_tokens = _coerce_positive_int(self._settings.config.get("max_output_tokens", 0), 0)
+        if max_output_tokens > 0:
+            payload["max_tokens"] = max_output_tokens
+
+        reasoning_effort = self._settings.config.get("reasoning_effort", None)
+        repetition_penalty = self._settings.config.get("repetition_penalty", None)
+        extra_body = dict(request_extra_body or {})
+        if reasoning_effort:
+            extra_body.setdefault("reasoning_effort", str(reasoning_effort))
+        if repetition_penalty is not None:
+            extra_body.setdefault("repetition_penalty", repetition_penalty)
+        if extra_body:
+            payload["extra_body"] = extra_body
+
+        seed = self._settings.config.get("seed", None)
+        if isinstance(seed, int) and not isinstance(seed, bool) and seed >= 0:
+            if temperature > 0:
+                raise ValueError(f"Seed ({seed}) is not supported with temperature ({temperature}) > 0")
+            payload["seed"] = seed
+
+        if _as_bool_setting(
+            self._settings.config.get("add_user_to_requests", False),
+            setting_name="CONFIG.ADD_USER_TO_REQUESTS",
+        ):
+            request_user = self._request_user_field()
+            if request_user:
+                payload["user"] = request_user
+
+        if tools is not None:
+            payload["tools"] = tools
+        if tool_choice is not None:
+            payload["tool_choice"] = tool_choice
+        if parallel_tool_calls is not None:
+            payload["parallel_tool_calls"] = parallel_tool_calls
+        if response_format is not None:
+            payload["response_format"] = response_format
+
+        if stream:
+            payload["stream"] = True
+            payload["stream_options"] = {"include_usage": True}
+        return payload
+
+    def _client(self, settings=None) -> AsyncOpenAI:
+        settings = settings or self._settings
+        api_base, api_key = _go_model_settings(settings)
+        timeout = _coerce_positive_int(settings.config.get("ai_timeout", None), 120)
+        extra_headers = settings.get("gomodel.extra_headers", None) or {}
+        if not isinstance(extra_headers, dict):
+            extra_headers = {}
+        headers = dict(extra_headers)
+        if _as_bool_setting(
+            settings.get("gomodel.add_session_id_to_requests", False),
+            setting_name="GOMODEL.ADD_SESSION_ID_TO_REQUESTS",
+        ):
+            headers.setdefault("X-Session-Id", self._request_session_id())
+        return AsyncOpenAI(
+            api_key=api_key or KEYLESS_GOMODEL_API_KEY,
+            base_url=_normalize_api_base(api_base),
+            timeout=timeout,
+            max_retries=0,
+            default_headers=headers or None,
+        )
+
+    async def _image_url_error(self, img_path: str) -> str | None:
+        from pr_agent.algo.url_safety import with_safe_redirects
+
+        async def _status(response, _url):
+            return response.status
+
+        timeout = aiohttp.ClientTimeout(total=_IMAGE_HEAD_TIMEOUT_SECONDS)
+        try:
+            async with aiohttp.ClientSession(timeout=timeout, trust_env=True) as session:
+                status = await with_safe_redirects(session, img_path, _status, method="HEAD")
+        except Exception as error:
+            get_logger().error(f"Error fetching image: {img_path}", error)
+            return f"Error fetching image: {img_path}"
+        if status is None:
+            get_logger().error("Blocked unsafe or over-redirecting image URL")
+            return _IMAGE_NOT_ALIVE_MESSAGE
+        if status == 404:
+            return _IMAGE_NOT_ALIVE_MESSAGE
+        return None
+
+    @staticmethod
+    def _assert_content(content: str, finish_reason, model: str):
+        if content and not content.isspace():
+            return content
+        get_logger().warning(f"Empty content in model response, finish_reason: {finish_reason}")
+        message = f"Empty content in model response (finish_reason: {finish_reason})"
+        request = httpx.Request("POST", model)
+        if finish_reason == "length":
+            raise EmptyTruncatedResponseError(message, request=request, body=None)
+        raise openai.APIError(message, request=request, body=None)
+
+    @staticmethod
+    def _record_usage(usage, model: str):
+        record_ai_call(usage, model=model)
+
+    def prepare_logs(self, response, system: str, user: str, resp: str, finish_reason) -> dict:
+        response_log = response.model_dump() if hasattr(response, "model_dump") else dict(response)
+        response_log.update({
+            "system": system,
+            "user": user,
+            "output": resp,
+            "finish_reason": finish_reason,
+        })
+        return response_log
+
+    @retry(
+        retry=retry_if_exception(_is_rejected_request),
+        stop=_stop_same_model_retries,
+        wait=_same_model_retry_wait,
+        reraise=True,
+    )
+    async def _chat_completion_with_retry(
+        self,
+        model: str,
+        system: str,
+        user: str,
+        temperature: float = 0.2,
+        img_path: str = None,
+        tools=None,
+        tool_choice=None,
+        parallel_tool_calls=None,
+        response_format=None,
+        request_extra_body=None,
+    ):
+        gateway_model = self._gateway_model(model)
+        if img_path:
+            image_error = await self._image_url_error(img_path)
+            if image_error is not None:
+                get_logger().error(image_error)
+                return image_error, "error"
+
+        if 'claude' in gateway_model and not system:
+            system = "No system prompt provided"
+        hide_message_logs = message_logging_disabled(self._settings)
+        if not hide_message_logs:
+            get_logger().debug("Prompts", artifact={"system": system, "user": user})
+        messages = self.build_request_messages(
+            gateway_model,
+            system,
+            user,
+            image_path=img_path,
+        )
+        stream = self._requires_streaming(gateway_model) or bool(
+            self._settings.get("gomodel.force_streaming", False)
+        )
+        payload = self._build_payload(
+            gateway_model,
+            messages,
+            temperature,
+            stream=stream,
+            tools=tools,
+            tool_choice=tool_choice,
+            parallel_tool_calls=parallel_tool_calls,
+            response_format=response_format,
+            request_extra_body=request_extra_body,
+        )
+        client = self._client()
+        try:
+            response = await client.chat.completions.create(**payload)
+            if stream:
+                content, finish_reason, usage = await self._consume_stream(response, gateway_model)
+            else:
+                if not getattr(response, "choices", None):
+                    raise openai.APIError(
+                        f"No choices in model response from {gateway_model}",
+                        request=httpx.Request("POST", gateway_model),
+                        body=None,
+                    )
+                message = response.choices[0].message
+                content = self._response_content(message)
+                finish_reason = response.choices[0].finish_reason
+                usage = response.usage
+                content = self._assert_content(content, finish_reason, gateway_model)
+            self._record_usage(usage, model)
+            if not hide_message_logs:
+                get_logger().debug(
+                    "AI response",
+                    artifact={"response": content, "messages": messages},
+                )
+            get_logger().info("AI response received", finish_reason=finish_reason, model=model)
+            return content, finish_reason
+        except openai.RateLimitError as error:
+            get_logger().error(f"Rate limit error during LLM inference: {error}")
+            raise
+        except openai.APIError as error:
+            get_logger().warning(f"Error during LLM inference: {error}")
+            raise
+        except Exception as error:
+            get_logger().warning(f"Unknown error during LLM inference: {error}")
+            raise
+
+    async def _consume_stream(self, response, model: str) -> tuple[str, str | None, object]:
+        content_parts = []
+        finish_reason = None
+        usage = None
+        try:
+            async for chunk in response:
+                if getattr(chunk, "usage", None) is not None:
+                    usage = chunk.usage
+                choices = getattr(chunk, "choices", None) or []
+                if choices:
+                    choice = choices[0]
+                    content = _stream_delta_content(choice.delta)
+                    if content:
+                        content_parts.append(content)
+                    if choice.finish_reason:
+                        finish_reason = choice.finish_reason
+        finally:
+            await self._close_stream(response)
+        content = "".join(content_parts)
+        content = self._assert_content(content, finish_reason, model)
+        return content, finish_reason, usage
+
+    @staticmethod
+    async def _close_stream(response):
+        close = getattr(response, "close", None) or getattr(response, "aclose", None)
+        if close is None:
+            return
+        try:
+            result = close()
+            if hasattr(result, "__await__"):
+                await result
+        except Exception as error:
+            get_logger().warning(f"Failed to close streaming response: {type(error).__name__}")
+
+    async def chat_completion(
+        self,
+        model: str,
+        system: str,
+        user: str,
+        temperature: float = 0.2,
+        img_path: str = None,
+        tools=None,
+        tool_choice=None,
+        parallel_tool_calls=None,
+        response_format=None,
+        request_extra_body=None,
+    ):
+        return await self._chat_completion_with_retry(
+            model,
+            system,
+            user,
+            temperature,
+            img_path,
+            tools,
+            tool_choice,
+            parallel_tool_calls,
+            response_format,
+            request_extra_body,
+        )
+
+    async def probe_completion(self, model: str, *, max_tokens: int = 10, timeout: int = 10) -> None:
+        gateway_model = self._gateway_model(model)
+        client = self._client()
+        await client.chat.completions.create(
+            model=gateway_model,
+            messages=[{"role": "user", "content": "ok"}],
+            max_tokens=max_tokens,
+            timeout=timeout,
+        )

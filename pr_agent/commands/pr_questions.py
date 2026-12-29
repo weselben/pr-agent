@@ -6,7 +6,7 @@ from urllib.parse import urlparse
 from starlette_context import context
 
 from pr_agent.algo.ai_handlers.base_ai_handler import BaseAiHandler
-from pr_agent.algo.ai_handlers.litellm_ai_handler import LiteLLMAIHandler
+from pr_agent.algo.ai_handlers.gomodel_ai_handler import GoModelAIHandler
 from pr_agent.algo.artifacts import get_artifact_context
 from pr_agent.algo.comment_identity import escape_hidden_markers, format_pr_questions_header
 from pr_agent.algo.git_patch_processing import quote_diff_filename
@@ -92,7 +92,7 @@ class PRQuestions:
             # Keep the normal answer available; the CLI still reports the missing artifact.
             record_command_failure()
 
-    def __init__(self, pr_url: str, args=None, ai_handler: partial[BaseAiHandler,] = LiteLLMAIHandler):
+    def __init__(self, pr_url: str, args=None, ai_handler: partial[BaseAiHandler,] = GoModelAIHandler):
         question_str = self.parse_args(args)
         self.pr_url = pr_url
         self.git_provider = get_git_provider_for_command(pr_url)

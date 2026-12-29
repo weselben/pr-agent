@@ -730,7 +730,7 @@ pr_files:
 """, "stop"
 
     monkeypatch.setattr(
-        "pr_agent.algo.ai_handlers.litellm_ai_handler.LiteLLMAIHandler.chat_completion",
+        "pr_agent.algo.ai_handlers.gomodel_ai_handler.GoModelAIHandler.chat_completion",
         fake_chat_completion,
     )
     monkeypatch.chdir(tmp_path)
@@ -762,7 +762,7 @@ def test_plain_diff_describe_writes_json_from_model_response(
         return prediction, "stop"
 
     monkeypatch.setattr(
-        "pr_agent.algo.ai_handlers.litellm_ai_handler.LiteLLMAIHandler.chat_completion",
+        "pr_agent.algo.ai_handlers.gomodel_ai_handler.GoModelAIHandler.chat_completion",
         fake_chat_completion,
     )
     monkeypatch.setattr("sys.stdin", io.StringIO(_DIFF))
@@ -780,7 +780,7 @@ def test_plain_diff_improve_writes_the_review_json_from_model_response(monkeypat
         return _CANNED_REVIEW, "stop"
 
     monkeypatch.setattr(
-        "pr_agent.algo.ai_handlers.litellm_ai_handler.LiteLLMAIHandler.chat_completion",
+        "pr_agent.algo.ai_handlers.gomodel_ai_handler.GoModelAIHandler.chat_completion",
         fake_chat_completion,
     )
     monkeypatch.setattr("sys.stdin", io.StringIO(_DIFF))
@@ -799,7 +799,7 @@ def test_plain_diff_review_with_all_files_ignored_calls_no_model(command, monkey
         pytest.fail("A fully ignored diff must not call the model")
 
     monkeypatch.setattr(
-        "pr_agent.algo.ai_handlers.litellm_ai_handler.LiteLLMAIHandler.chat_completion",
+        "pr_agent.algo.ai_handlers.gomodel_ai_handler.GoModelAIHandler.chat_completion",
         unexpected_model_call,
     )
     monkeypatch.setattr("sys.stdin", io.StringIO(_DIFF))
@@ -822,7 +822,7 @@ def test_plain_diff_describe_still_publishes_markdown_when_json_unwritable(
         )
 
     monkeypatch.setattr(
-        "pr_agent.algo.ai_handlers.litellm_ai_handler.LiteLLMAIHandler.chat_completion",
+        "pr_agent.algo.ai_handlers.gomodel_ai_handler.GoModelAIHandler.chat_completion",
         fake_chat_completion,
     )
     monkeypatch.setattr("sys.stdin", io.StringIO(_DIFF))
@@ -842,7 +842,7 @@ def test_plain_diff_describe_fails_when_all_files_are_ignored(monkeypatch, tmp_p
         pytest.fail("A fully ignored diff must not call the model")
 
     monkeypatch.setattr(
-        "pr_agent.algo.ai_handlers.litellm_ai_handler.LiteLLMAIHandler.chat_completion",
+        "pr_agent.algo.ai_handlers.gomodel_ai_handler.GoModelAIHandler.chat_completion",
         unexpected_model_call,
     )
     failure_recorder = Mock(wraps=record_command_failure)
@@ -878,7 +878,7 @@ def test_plain_diff_ask_keeps_output_after_command_settings(monkeypatch, tmp_pat
         return "The changed line is correct.", "stop"
 
     monkeypatch.setattr(
-        "pr_agent.algo.ai_handlers.litellm_ai_handler.LiteLLMAIHandler.chat_completion", answer,
+        "pr_agent.algo.ai_handlers.gomodel_ai_handler.GoModelAIHandler.chat_completion", answer,
     )
     monkeypatch.setattr("sys.stdin", io.StringIO(_DIFF))
     output = tmp_path / "answer.md"
@@ -899,7 +899,7 @@ def test_plain_diff_ask_keeps_markdown_if_json_output_fails(monkeypatch, tmp_pat
         return "The change is correct.", "stop"
 
     monkeypatch.setattr(
-        "pr_agent.algo.ai_handlers.litellm_ai_handler.LiteLLMAIHandler.chat_completion", answer,
+        "pr_agent.algo.ai_handlers.gomodel_ai_handler.GoModelAIHandler.chat_completion", answer,
     )
     monkeypatch.setattr("sys.stdin", io.StringIO(_DIFF))
     markdown = tmp_path / "answer.md"
@@ -928,7 +928,7 @@ def test_plain_diff_cli_preserves_context_text_in_prompts(monkeypatch, tmp_path,
         return "The changed line is correct.", "stop"
 
     monkeypatch.setattr(
-        "pr_agent.algo.ai_handlers.litellm_ai_handler.LiteLLMAIHandler.chat_completion", answer,
+        "pr_agent.algo.ai_handlers.gomodel_ai_handler.GoModelAIHandler.chat_completion", answer,
     )
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr("sys.stdin", io.StringIO(_DIFF))

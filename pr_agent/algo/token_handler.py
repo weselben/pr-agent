@@ -11,6 +11,7 @@ from jinja2 import StrictUndefined
 from jinja2.sandbox import SandboxedEnvironment
 from tiktoken import encoding_for_model, get_encoding
 
+from pr_agent.algo import gomodel as gomodel_tokens
 from pr_agent.algo.instruction_context import append_protected_system_instructions
 from pr_agent.config_loader import get_settings
 from pr_agent.log import get_logger
@@ -173,6 +174,22 @@ class TokenHandler:
             system_prompt = environment.from_string(system).render(vars)
             system_prompt = append_protected_system_instructions(system_prompt)
             user_prompt = environment.from_string(user).render(vars)
+            if gomodel_tokens.is_gomodel_model(self.model):
+                prompt_size = len(system_prompt.encode("utf-8")) + len(user_prompt.encode("utf-8"))
+                if prompt_size > self.CLAUDE_MAX_CONTENT_SIZE:
+                    get_logger().warning(
+                        "Content too large for provider token counting API, falling back to local estimate"
+                    )
+                else:
+                    try:
+                        remote_count = _await_coroutine(
+                            gomodel_tokens.count_prompt_tokens(self.model, system_prompt, user_prompt)
+                        )
+                        if remote_count > 0:
+                            return remote_count
+                    except Exception as error:
+                        get_logger().warning(f"GoModel prompt token counting failed: {error}")
+                    get_logger().warning("Falling back from GoModel prompt counting to a local token estimate")
             system_prompt_tokens = len(encoder.encode(system_prompt, disallowed_special=()))
             user_prompt_tokens = len(encoder.encode(user_prompt, disallowed_special=()))
             return system_prompt_tokens + user_prompt_tokens
@@ -262,12 +279,10 @@ class TokenHandler:
         return f"azure/{model_name}"
 
     async def _acount_tokens(self, patch: str) -> int:
-        """Count tokens through LiteLLM's provider-native counter.
+        """Count tokens through GoModel or LiteLLM's provider-native counter.
 
-        Uses the configured model (self.model) instead of a hardcoded id, routes
-        to the provider-native counter for Anthropic, Azure/Bedrock/Vertex
-        Claude, Gemini, OpenAI and other keyed providers, and returns 0 when only
-        a local estimate would be produced (tokenizer_type == "local_tokenizer")
+        GoModel aliases use GoModel's input-token endpoint. Other models use the
+        configured model and return 0 when only a local estimate would be produced
         or on any error; the caller then applies the estimate factor.
         """
         if len(patch.encode('utf-8')) > self.CLAUDE_MAX_CONTENT_SIZE:
@@ -275,6 +290,13 @@ class TokenHandler:
                 "Content too large for provider token counting API, falling back to local estimate"
             )
             return 0
+
+        if gomodel_tokens.is_gomodel_model(self.model):
+            try:
+                return await gomodel_tokens.count_input_tokens(self.model, patch)
+            except Exception as e:
+                get_logger().error(f"Error in GoModel token counting: {e}")
+                return 0
 
         try:
             import litellm

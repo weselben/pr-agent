@@ -16,6 +16,7 @@ from pr_agent.algo import (
     GPT6_PROVIDER_BRIDGE_MODELS,
     MAX_TOKENS,
 )
+from pr_agent.algo import gomodel as gomodel_tokens
 from pr_agent.algo.token_handler import TokenEncoder, TokenHandler
 from pr_agent.config_loader import get_settings
 from pr_agent.log import get_logger
@@ -143,6 +144,8 @@ def get_max_input_tokens(
     native_route_override: bool | None = None,
 ) -> int | None:
     """Return a maintained native input ceiling independently of the total context window."""
+    if gomodel_tokens.is_gomodel_model(model):
+        return None
     model_base, native_route = _gpt6_budget_model(
         model, get_settings(), custom_llm_provider, route_api_base=route_api_base,
         native_route_override=native_route_override,
@@ -160,8 +163,9 @@ def _resolve_max_tokens(model, ignore_max_model_tokens=False, *, custom_llm_prov
     (2) If the model is in './pr_agent/algo/__init__.py', use the value from there.
     (3) else if 'config.custom_model_max_tokens' is set to a positive value, use it.
     (4) Resolve a supported GPT-5.x/GPT-6 alias to its registered base-model value.
-    (5) else, query LiteLLM for provider-qualified and bare alias bases before the original model.
-    (6) else, return None so callers can prepare a provider-specific context window.
+    (5) For GoModel, use context-window metadata warmed by prepare_model_token_limits.
+    (6) else, query LiteLLM for provider-qualified and bare alias bases before the original model.
+    (7) else, return None so callers can prepare a provider-specific context window.
 
     For all cases, we further limit the number of tokens to 'config.max_model_tokens' if it is set.
     The clamp keeps the smaller of that value and the model's own limit, so a model with a larger
@@ -172,6 +176,18 @@ def _resolve_max_tokens(model, ignore_max_model_tokens=False, *, custom_llm_prov
     """
     settings = get_settings()
     custom_max_tokens = _as_int(settings.config.custom_model_max_tokens)
+    if gomodel_tokens.is_gomodel_model(model):
+        max_tokens_model = custom_max_tokens
+        if max_tokens_model <= 0:
+            metadata = gomodel_tokens.get_cached_model_metadata(model)
+            max_tokens_model = metadata.context_window if metadata else 0
+        if max_tokens_model <= 0:
+            return None
+        max_model_tokens = _as_int(settings.config.max_model_tokens) if settings.config.max_model_tokens else 0
+        if max_model_tokens > 0 and not ignore_max_model_tokens:
+            max_tokens_model = min(max_model_tokens, max_tokens_model)
+        return max_tokens_model
+
     model_base, native_gpt6_route = _gpt6_budget_model(
         model, settings, custom_llm_provider, route_api_base=route_api_base,
         native_route_override=native_route_override,
@@ -308,6 +324,19 @@ def get_max_tokens(
 
 async def prepare_model_token_limits(ai_handler, model: str) -> None:
     """Prepare optional model metadata before synchronous prompt budgeting."""
+    if gomodel_tokens.is_gomodel_model(model):
+        if _resolve_max_tokens(model, True, model_info_lookup=lambda _: None) is not None:
+            return
+        try:
+            metadata = await gomodel_tokens.fetch_model_metadata(model)
+        except Exception as error:
+            raise ModelContextPreparationError(
+                f"GoModel model metadata is unavailable for '{model}' ({type(error).__name__})"
+            ) from error
+        if metadata.context_window <= 0:
+            raise ModelContextPreparationError(f"GoModel has no context window for '{model}'")
+        return
+
     prepare = getattr(type(ai_handler), "prepare_model_token_limits", None)
     if callable(prepare):
         await prepare(ai_handler, model)

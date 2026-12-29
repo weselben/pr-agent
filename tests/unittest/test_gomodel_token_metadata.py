@@ -1,0 +1,233 @@
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+from pr_agent.algo import gomodel, token_budget, token_handler
+from pr_agent.algo.run_details import get_run_details, init_run_details, record_ai_call
+from pr_agent.commands import pr_help_message
+
+
+def settings(monkeypatch, *, custom_model_max_tokens=-1, max_model_tokens=0):
+    values = {
+        "GOMODEL.API_BASE": "https://gateway.example/v1/",
+        "GOMODEL.API_KEY": "synthetic-gomodel-key",
+        "config.ai_timeout": 7,
+        "config.custom_model_max_tokens": custom_model_max_tokens,
+        "config.max_model_tokens": max_model_tokens,
+    }
+    settings_object = SimpleNamespace(
+        config=SimpleNamespace(
+            custom_model_max_tokens=custom_model_max_tokens,
+            max_model_tokens=max_model_tokens,
+        ),
+        get=lambda key, default=None: values.get(key, default),
+    )
+    monkeypatch.setattr(gomodel, "get_settings", lambda use_context=False: settings_object)
+    monkeypatch.setattr(token_budget, "get_settings", lambda use_context=False: settings_object)
+    return settings_object
+
+
+async def test_model_metadata_is_fetched_with_encoded_model_id(monkeypatch):
+    settings(monkeypatch)
+    requests = []
+
+    def request_json(url, *, api_key=None, timeout=None):
+        requests.append((url, api_key, timeout))
+        return {
+            "id": "openai/gpt-6-luna",
+            "metadata": {
+                "context_window": 100000,
+                "max_output_tokens": 16000,
+                "capabilities": {"reasoning": True},
+                "categories": ["text_generation"],
+            },
+        }
+
+    monkeypatch.setattr(gomodel, "_request_json", request_json)
+    metadata = await gomodel.fetch_model_metadata("gomodel/openai/gpt-6-luna")
+    assert requests == [("https://gateway.example/v1/models/openai%2Fgpt-6-luna", "synthetic-gomodel-key", 7)]
+    assert metadata.context_window == 100000
+    assert metadata.max_output_tokens == 16000
+    assert metadata.capabilities == {"reasoning": True}
+    assert metadata.categories == ("text_generation",)
+
+
+async def test_input_tokens_uses_responses_endpoint_with_instructions(monkeypatch):
+    settings(monkeypatch)
+    requests = []
+
+    def request_json(url, *, method="GET", payload=None, api_key=None, timeout=None):
+        requests.append((url, method, payload, api_key))
+        return {"input_tokens": 543}
+
+    monkeypatch.setattr(gomodel, "_request_json", request_json)
+    count = await gomodel.count_prompt_tokens("gomodel/openai/gpt-6-luna", "system prompt", "user prompt")
+    assert count == 543
+    assert len(requests) == 1
+    url, method, payload, api_key = requests[0]
+    assert url == "https://gateway.example/v1/responses/input_tokens"
+    assert method == "POST"
+    assert payload == {
+        "model": "openai/gpt-6-luna",
+        "input": "user prompt",
+        "instructions": "system prompt",
+    }
+    assert api_key == "synthetic-gomodel-key"
+
+
+async def test_prepared_go_model_context_limits_prompt_budget(monkeypatch):
+    settings(monkeypatch)
+    monkeypatch.setattr(gomodel, "_metadata_cache", {})
+    requests = []
+
+    def request_json(url, *, api_key=None, timeout=None):
+        requests.append(url)
+        return {"metadata": {"context_window": 100000}}
+
+    monkeypatch.setattr(gomodel, "_request_json", request_json)
+
+    await token_budget.prepare_model_token_limits(object(), "gomodel/openai/gpt-6-luna")
+    assert token_budget.get_max_tokens("gomodel/openai/gpt-6-luna") == 100000
+    assert requests == ["https://gateway.example/v1/models/openai%2Fgpt-6-luna"]
+
+
+async def test_custom_limit_skips_go_model_metadata_request(monkeypatch):
+    settings(monkeypatch, custom_model_max_tokens=12000)
+    fetch = AsyncMock()
+    monkeypatch.setattr(gomodel, "fetch_model_metadata", fetch)
+
+    await token_budget.prepare_model_token_limits(object(), "gomodel/openai/gpt-6-luna")
+    assert token_budget.get_max_tokens("gomodel/openai/gpt-6-luna") == 12000
+    fetch.assert_not_awaited()
+
+
+async def test_token_handler_uses_go_model_counter_for_go_models(monkeypatch):
+    settings(monkeypatch)
+    count = AsyncMock(return_value=555)
+    monkeypatch.setattr(gomodel, "count_input_tokens", count)
+    handler = token_handler.TokenHandler(model="gomodel/openai/gpt-6-luna")
+
+    assert handler.count_tokens("large patch", force_accurate=True) >= 555
+    count.assert_awaited_once_with("gomodel/openai/gpt-6-luna", "large patch")
+
+
+def test_token_handler_falls_back_locally_when_go_model_prompt_count_is_unusable(monkeypatch):
+    settings(monkeypatch)
+    monkeypatch.setattr(token_handler, "append_protected_system_instructions", lambda prompt: prompt)
+
+    def encode(text, *, disallowed_special=()):
+        assert text in ("system", "user")
+        return "abc" if text == "system" else "wxyz"
+
+    encoder = SimpleNamespace(encode=encode)
+    monkeypatch.setattr(
+        token_handler.TokenEncoder,
+        "get_token_encoder",
+        classmethod(lambda cls, model=None: encoder),
+    )
+    monkeypatch.setattr(
+        gomodel,
+        "count_prompt_tokens",
+        AsyncMock(return_value=0),
+    )
+    handler = token_handler.TokenHandler(object(), {}, "system", "user", model="gomodel/my-model")
+
+    assert handler.prompt_tokens == 7
+
+
+def test_token_handler_falls_back_locally_when_go_model_prompt_count_fails(monkeypatch):
+    settings(monkeypatch)
+    monkeypatch.setattr(token_handler, "append_protected_system_instructions", lambda prompt: prompt)
+
+    def encode(text, *, disallowed_special=()):
+        assert text in ("system", "user")
+        return "abc" if text == "system" else "wxyz"
+
+    encoder = SimpleNamespace(encode=encode)
+    monkeypatch.setattr(
+        token_handler.TokenEncoder,
+        "get_token_encoder",
+        classmethod(lambda cls, model=None: encoder),
+    )
+    monkeypatch.setattr(
+        gomodel,
+        "count_prompt_tokens",
+        AsyncMock(side_effect=RuntimeError("unavailable")),
+    )
+    handler = token_handler.TokenHandler(object(), {}, "system", "user", model="gomodel/my-model")
+
+    assert handler.prompt_tokens == 7
+
+
+async def test_go_model_metadata_cache_is_scoped_to_credentials(monkeypatch):
+    monkeypatch.setattr(gomodel, "_metadata_cache", {})
+    values = {
+        "GOMODEL.API_BASE": "https://gateway.example/v1/",
+        "GOMODEL.API_KEY": "key-one",
+    }
+    settings_object = SimpleNamespace(
+        get=lambda key, default=None: values.get(key, default)
+    )
+    monkeypatch.setattr(gomodel, "get_settings", lambda use_context=False: settings_object)
+
+    def request_json(url, *, api_key=None, timeout=None):
+        assert url == "https://gateway.example/v1/models/openai%2Fgpt-6-luna"
+        return {"metadata": {"context_window": 100000 if api_key == "key-one" else 200000}}
+
+    monkeypatch.setattr(gomodel, "_request_json", request_json)
+    first = await gomodel.fetch_model_metadata("gomodel/openai/gpt-6-luna")
+    values["GOMODEL.API_KEY"] = "key-two"
+    second = await gomodel.fetch_model_metadata("gomodel/openai/gpt-6-luna")
+
+    assert first.context_window == 100000
+    assert second.context_window == 200000
+
+
+def test_help_go_model_metadata_limits_output_budget(monkeypatch):
+    settings(monkeypatch, custom_model_max_tokens=1000)
+    metadata = gomodel.GoModelModelMetadata(context_window=1000, max_output_tokens=200)
+    monkeypatch.setattr(pr_help_message, "get_cached_model_metadata", lambda model: metadata)
+    message = object.__new__(pr_help_message.PRHelpMessage)
+    message.ai_handler = object()
+
+    assert message._get_prompt_budget("gomodel/my-model") == 800
+
+
+def test_help_go_model_without_metadata_uses_default_output_reserve(monkeypatch):
+    settings(monkeypatch, custom_model_max_tokens=5000)
+    monkeypatch.setattr(pr_help_message, "get_cached_model_metadata", lambda model: None)
+    message = object.__new__(pr_help_message.PRHelpMessage)
+    message.ai_handler = object()
+
+    assert message._get_prompt_budget("gomodel/my-model") == 3000
+
+
+def test_help_command_uses_go_model_prompt_counter(monkeypatch):
+    def count(model, system, user):
+        return 777
+
+    monkeypatch.setattr(pr_help_message, "count_prompt_tokens_sync", count)
+    assert pr_help_message.PRHelpMessage._count_prompt_tokens("gomodel/my-model", "system", "user") == 777
+
+
+def test_go_model_usage_aliases_and_zero_cost_are_recorded(monkeypatch):
+    settings(monkeypatch)
+    init_run_details()
+    record_ai_call(
+        {
+            "input_tokens": 11,
+            "output_tokens": 3,
+            "total_tokens": 14,
+            "input_tokens_details": {"cached_tokens": 5},
+            "cost": "0",
+        },
+        model="gomodel/my-model",
+        cost_usd=0.0,
+    )
+    details = get_run_details()
+    assert details.prompt_tokens == 11
+    assert details.completion_tokens == 3
+    assert details.total_tokens == 14
+    assert details.cache_read_tokens == 5
+    assert details.total_cost_usd == 0
+    assert details.known_cost_call_count == 1
+    assert details.cost_status == "complete"

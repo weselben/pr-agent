@@ -63,6 +63,9 @@ REPO_HOST_ONLY_KEYS_BY_SECTION = {
     # The trusted Host may disable the App-mode override, but repository files
     # must not switch authentication away from the verified installation.
     "github_app": frozenset({"override_deployment_type"}),
+    # GoModel token counting sends rendered prompt text to this endpoint, so a reviewed
+    # repository must not be able to choose it. The host's configured endpoint stays trusted.
+    "gomodel": frozenset({"api_base"}),
     "gitlab": frozenset({"auth_type", "ssl_verify"}),
     "huggingface": frozenset({"api_base"}),
     # Jira lookups use the host's Atlassian credentials, so the reviewed repository must not

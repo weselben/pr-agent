@@ -1,3 +1,4 @@
+import asyncio
 import copy
 import re
 from functools import partial
@@ -13,6 +14,7 @@ from litellm import token_counter
 from pr_agent.algo.ai_handlers.base_ai_handler import BaseAiHandler
 from pr_agent.algo.ai_handlers.litellm_ai_handler import LiteLLMAIHandler
 from pr_agent.algo.comment_identity import escape_hidden_markers
+from pr_agent.algo.gomodel import count_prompt_tokens_sync, get_cached_model_metadata, is_gomodel_model
 from pr_agent.algo.pr_processing import FallbackEligibleError, retry_with_fallback_models
 from pr_agent.algo.run_details import init_run_details, record_command_failure
 from pr_agent.algo.run_output import append_run_details, show_custom_comment_footer
@@ -182,7 +184,9 @@ class PRHelpMessage:
     async def _prepare_prediction(self, model: str) -> dict | str:
         await prepare_model_token_limits(self.ai_handler, model)
         variables = copy.deepcopy(self.vars)
-        system_prompt, user_prompt, fitted_snippets = self._fit_prompts(variables, model)
+        system_prompt, user_prompt, fitted_snippets = await asyncio.to_thread(
+            self._fit_prompts, variables, model
+        )
         response, finish_reason = await self.ai_handler.chat_completion(
             model=model, temperature=get_settings().config.temperature, system=system_prompt, user=user_prompt)
         if finish_reason == "length":
@@ -238,32 +242,55 @@ class PRHelpMessage:
 
     def _get_prompt_budget(self, model: str) -> int:
         output_tokens = 0
-        get_output_token_reserve = getattr(self.ai_handler, "get_output_token_reserve", None)
-        if callable(get_output_token_reserve):
-            try:
-                handler_output_tokens = get_output_token_reserve(model, HELP_OUTPUT_TOKEN_RESERVE)
-            except Exception as e:
-                get_logger().debug(f"Failed to resolve the output token reserve for {model}: {e}")
+        if is_gomodel_model(model):
+            metadata = get_cached_model_metadata(model)
+            metadata_output_tokens = metadata.max_output_tokens if metadata else 0
+            requested_output_tokens = 0
+            get_output_token_limit = getattr(self.ai_handler, "get_output_token_limit", None)
+            if callable(get_output_token_limit):
+                try:
+                    requested_output_tokens = get_output_token_limit(model)
+                except Exception as e:
+                    get_logger().debug(f"Failed to resolve the GoModel output limit for {model}: {e}")
+            if requested_output_tokens <= 0:
+                requested_output_tokens = self._coerce_output_token_limit(
+                    get_settings().config.get("max_output_tokens", 0)
+                )
+            if requested_output_tokens > 0:
+                output_tokens = (
+                    min(requested_output_tokens, metadata_output_tokens)
+                    if metadata_output_tokens > 0
+                    else requested_output_tokens
+                )
             else:
-                if (
-                    isinstance(handler_output_tokens, int)
-                    and not isinstance(handler_output_tokens, bool)
-                    and handler_output_tokens > 0
-                ):
-                    output_tokens = handler_output_tokens
-        get_output_token_limit = getattr(self.ai_handler, "get_output_token_limit", None)
-        if output_tokens <= 0 and callable(get_output_token_limit):
-            try:
-                handler_output_tokens = get_output_token_limit(model)
-            except Exception as e:
-                get_logger().debug(f"Failed to resolve the output token limit for {model}: {e}")
-            else:
-                if (
-                    isinstance(handler_output_tokens, int)
-                    and not isinstance(handler_output_tokens, bool)
-                    and handler_output_tokens > 0
-                ):
-                    output_tokens = handler_output_tokens
+                output_tokens = metadata_output_tokens
+        else:
+            get_output_token_reserve = getattr(self.ai_handler, "get_output_token_reserve", None)
+            if callable(get_output_token_reserve):
+                try:
+                    handler_output_tokens = get_output_token_reserve(model, HELP_OUTPUT_TOKEN_RESERVE)
+                except Exception as e:
+                    get_logger().debug(f"Failed to resolve the output token reserve for {model}: {e}")
+                else:
+                    if (
+                        isinstance(handler_output_tokens, int)
+                        and not isinstance(handler_output_tokens, bool)
+                        and handler_output_tokens > 0
+                    ):
+                        output_tokens = handler_output_tokens
+            get_output_token_limit = getattr(self.ai_handler, "get_output_token_limit", None)
+            if output_tokens <= 0 and callable(get_output_token_limit):
+                try:
+                    handler_output_tokens = get_output_token_limit(model)
+                except Exception as e:
+                    get_logger().debug(f"Failed to resolve the output token limit for {model}: {e}")
+                else:
+                    if (
+                        isinstance(handler_output_tokens, int)
+                        and not isinstance(handler_output_tokens, bool)
+                        and handler_output_tokens > 0
+                    ):
+                        output_tokens = handler_output_tokens
         if output_tokens <= 0:
             raw_output_tokens = get_settings().config.get("max_output_tokens", 0)
             output_tokens = self._coerce_output_token_limit(raw_output_tokens)
@@ -286,6 +313,14 @@ class PRHelpMessage:
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
         ]
+        if is_gomodel_model(model):
+            try:
+                model_token_count = count_prompt_tokens_sync(model, system_prompt, user_prompt)
+                if model_token_count > 0:
+                    return model_token_count
+            except Exception as e:
+                get_logger().debug(f"GoModel token counting failed for {model}: {e}")
+
         try:
             model_token_count = token_counter(model=model, messages=messages)
             if isinstance(model_token_count, int) and not isinstance(model_token_count, bool) and model_token_count > 0:

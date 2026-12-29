@@ -29,7 +29,7 @@ class GoModelModelMetadata:
     categories: tuple[str, ...] = ()
 
 
-_metadata_cache: dict[tuple[str, str], GoModelModelMetadata] = {}
+_metadata_cache: dict[tuple[str, str, str], GoModelModelMetadata] = {}
 _metadata_cache_lock = Lock()
 
 

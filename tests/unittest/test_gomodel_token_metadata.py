@@ -182,6 +182,42 @@ async def test_go_model_metadata_cache_is_scoped_to_credentials(monkeypatch):
     assert second.context_window == 200000
 
 
+async def test_go_model_metadata_cache_is_scoped_to_api_base_and_model(monkeypatch):
+    monkeypatch.setattr(gomodel, "_metadata_cache", {})
+    values = {
+        "GOMODEL.API_BASE": "https://gateway-one.example/v1",
+        "GOMODEL.API_KEY": "same-key",
+    }
+    settings_object = SimpleNamespace(
+        get=lambda key, default=None: values.get(key, default)
+    )
+    monkeypatch.setattr(gomodel, "get_settings", lambda use_context=False: settings_object)
+
+    def request_json(url, *, api_key=None, timeout=None):
+        if "gateway-one" in url:
+            context_window = 100000
+        elif "claude" in url:
+            context_window = 300000
+        else:
+            context_window = 200000
+        return {"metadata": {"context_window": context_window}}
+
+    monkeypatch.setattr(gomodel, "_request_json", request_json)
+    model = "gomodel/openai/gpt-6-luna"
+    first = await gomodel.fetch_model_metadata(model)
+    assert gomodel.get_cached_model_metadata(model) == first
+
+    values["GOMODEL.API_BASE"] = "https://gateway-two.example/v1"
+    assert gomodel.get_cached_model_metadata(model) is None
+    second = await gomodel.fetch_model_metadata(model)
+    other_model = await gomodel.fetch_model_metadata("gomodel/anthropic/claude-sonnet-5")
+
+    assert second.context_window == 200000
+    assert other_model.context_window == 300000
+    assert gomodel.get_cached_model_metadata(model) == second
+    assert gomodel.get_cached_model_metadata("gomodel/anthropic/claude-sonnet-5") == other_model
+
+
 def test_help_go_model_metadata_limits_output_budget(monkeypatch):
     settings(monkeypatch, custom_model_max_tokens=1000)
     metadata = gomodel.GoModelModelMetadata(context_window=1000, max_output_tokens=200)
@@ -194,6 +230,12 @@ def test_help_go_model_metadata_limits_output_budget(monkeypatch):
 
 def test_help_go_model_without_metadata_uses_default_output_reserve(monkeypatch):
     settings(monkeypatch, custom_model_max_tokens=5000)
+    help_settings = SimpleNamespace(
+        config=SimpleNamespace(
+            get=lambda key, default=None: {"max_output_tokens": 2000}.get(key, default)
+        )
+    )
+    monkeypatch.setattr(pr_help_message, "get_settings", lambda: help_settings)
     monkeypatch.setattr(pr_help_message, "get_cached_model_metadata", lambda model: None)
     message = object.__new__(pr_help_message.PRHelpMessage)
     message.ai_handler = object()

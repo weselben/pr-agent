@@ -69,6 +69,23 @@ async def test_gomodel_model_routes_to_openai_like(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_gomodel_dynaconf_settings_resolve(monkeypatch):
+    monkeypatch.setattr(litellm_handler, "get_settings", lambda: _make_settings({
+        "GOMODEL.API_BASE": "https://go-model-endpoint.test/v1",
+        "GOMODEL.API_KEY": "configured-gomodel-key",
+    }))
+    monkeypatch.delenv("GOMODEL__API_BASE", raising=False)
+    monkeypatch.delenv("GOMODEL__API_KEY", raising=False)
+    monkeypatch.delenv("GOMODEL_API_BASE", raising=False)
+    monkeypatch.delenv("GOMODEL_API_KEY", raising=False)
+
+    kwargs = await _call(LiteLLMAIHandler(), "gomodel/my-model")
+
+    assert kwargs["api_base"] == "https://go-model-endpoint.test/v1"
+    assert kwargs["api_key"] == "configured-gomodel-key"
+
+
+@pytest.mark.asyncio
 async def test_gomodel_key_is_forwarded_without_openai_fallback(monkeypatch):
     monkeypatch.setattr(litellm_handler, "get_settings", lambda: _make_settings({
         "GOMODEL.API_KEY": "configured-gomodel-key",
@@ -150,6 +167,7 @@ async def test_gomodel_probe_routes_to_openai_like(monkeypatch):
 @pytest.mark.asyncio
 async def test_missing_gomodel_endpoint_raises_without_completion(monkeypatch):
     monkeypatch.setattr(litellm_handler, "get_settings", lambda: _make_settings())
+    monkeypatch.delenv("GOMODEL__API_BASE", raising=False)
     monkeypatch.delenv("GOMODEL_API_BASE", raising=False)
     monkeypatch.setattr(litellm, "api_key", "unrelated-openai-key")
     monkeypatch.setattr(litellm, "openai_key", "another-unrelated-openai-key")

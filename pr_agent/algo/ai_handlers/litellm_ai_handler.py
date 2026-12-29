@@ -752,6 +752,13 @@ class LiteLLMAIHandler(BaseAiHandler):
         """Identify request-local GoModel aliases routed through OpenAI-compatible APIs."""
         return isinstance(model, str) and model.startswith("gomodel/")
 
+    @staticmethod
+    def _gomodel_route(model: str) -> tuple[str, str, str] | None:
+        """Return the provider, routed model, and transport model for GoModel aliases."""
+        if not LiteLLMAIHandler._is_gomodel_request(model):
+            return None
+        return "openai_like", f"openai_like/{model.removeprefix('gomodel/')}", model
+
     def _snapshot_provider_request_params(self, settings) -> dict:
         """Capture provider credentials and endpoints for this handler instance."""
         provider_params = {}
@@ -3298,10 +3305,9 @@ class LiteLLMAIHandler(BaseAiHandler):
         custom_llm_provider = self._custom_llm_provider
         user_model = model
         transport_model = None
-        if self._is_gomodel_request(user_model):
-            custom_llm_provider = "openai_like"
-            routed_model = f"openai_like/{user_model.removeprefix('gomodel/')}"
-            transport_model = user_model
+        gomodel_route = self._gomodel_route(user_model)
+        if gomodel_route:
+            custom_llm_provider, routed_model, transport_model = gomodel_route
         else:
             routed_model = self._route_model_for_request(user_model, custom_llm_provider, configured_deployment_id)
         completion_model = self._normalize_gpt5_model_for_request(routed_model, user_model, custom_llm_provider)
@@ -3879,10 +3885,9 @@ class LiteLLMAIHandler(BaseAiHandler):
         configured_deployment_id = self.deployment_id
         user_model = model
         transport_model = None
-        if self._is_gomodel_request(user_model):
-            custom_llm_provider = "openai_like"
-            routed_model = f"openai_like/{user_model.removeprefix('gomodel/')}"
-            transport_model = user_model
+        gomodel_route = self._gomodel_route(user_model)
+        if gomodel_route:
+            custom_llm_provider, routed_model, transport_model = gomodel_route
         else:
             routed_model = self._route_model_for_request(user_model, custom_llm_provider, configured_deployment_id)
         request_provider = self._resolve_configured_request_provider(routed_model, custom_llm_provider)

@@ -103,6 +103,7 @@ async def test_gomodel_key_is_forwarded_without_openai_fallback(monkeypatch):
 @pytest.mark.asyncio
 async def test_gomodel_blocks_unrelated_openai_credentials(monkeypatch):
     monkeypatch.setenv("GOMODEL_API_BASE", "https://go-model-endpoint.test/v1")
+    monkeypatch.delenv("GOMODEL__API_KEY", raising=False)
     monkeypatch.delenv("GOMODEL_API_KEY", raising=False)
     monkeypatch.setattr(litellm_handler, "get_settings", lambda: _make_settings({
         "OPENAI.KEY": "configured-openai-key",
@@ -123,6 +124,7 @@ async def test_gomodel_masks_openai_like_environment(monkeypatch):
         "GOMODEL.API_BASE": "https://go-model-endpoint.test/v1",
     }))
     monkeypatch.setenv("GOMODEL_API_BASE", "https://go-model-endpoint.test/v1")
+    monkeypatch.delenv("GOMODEL__API_KEY", raising=False)
     monkeypatch.delenv("GOMODEL_API_KEY", raising=False)
     monkeypatch.setenv("OPENAI_LIKE_API_KEY", "unrelated-openai-like-key")
 
@@ -137,6 +139,7 @@ async def test_gomodel_keyless_request_has_no_api_key(monkeypatch):
         "GOMODEL.API_BASE": "https://go-model-endpoint.test/v1",
     }))
     monkeypatch.delenv("GOMODEL_API_KEY", raising=False)
+    monkeypatch.delenv("GOMODEL__API_KEY", raising=False)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.delenv("OPENAI_LIKE_API_KEY", raising=False)
     monkeypatch.setattr(litellm, "api_key", None)
@@ -162,6 +165,24 @@ async def test_gomodel_probe_routes_to_openai_like(monkeypatch):
     assert kwargs["model"] == "openai_like/my-model"
     assert kwargs["custom_llm_provider"] == "openai_like"
     assert kwargs["api_base"] == "https://go-model-endpoint.test/v1"
+
+
+@pytest.mark.asyncio
+async def test_empty_gomodel_model_id_raises_without_completion(monkeypatch):
+    monkeypatch.setattr(litellm_handler, "get_settings", lambda: _make_settings({
+        "GOMODEL.API_BASE": "https://go-model-endpoint.test/v1",
+    }))
+    monkeypatch.delenv("GOMODEL_API_BASE", raising=False)
+    with patch(
+        "pr_agent.algo.ai_handlers.litellm_ai_handler.acompletion",
+        new_callable=AsyncMock,
+    ) as mock_completion:
+        with pytest.raises(ValueError, match="set config.model to gomodel/<model-id>"):
+            await LiteLLMAIHandler().chat_completion(
+                model="gomodel/", system="sys", user="usr",
+            )
+
+    mock_completion.assert_not_called()
 
 
 @pytest.mark.asyncio

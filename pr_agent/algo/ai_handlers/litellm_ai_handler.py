@@ -757,7 +757,12 @@ class LiteLLMAIHandler(BaseAiHandler):
         """Return the provider, routed model, and transport model for GoModel aliases."""
         if not LiteLLMAIHandler._is_gomodel_request(model):
             return None
-        return "openai_like", f"openai_like/{model.removeprefix('gomodel/')}", model
+        model_id = model.removeprefix("gomodel/")
+        if not model_id:
+            raise ValueError(
+                "GoModel model ID was not resolved for this request; set config.model to gomodel/<model-id>"
+            )
+        return "openai_like", f"openai_like/{model_id}", model
 
     def _snapshot_provider_request_params(self, settings) -> dict:
         """Capture provider credentials and endpoints for this handler instance."""

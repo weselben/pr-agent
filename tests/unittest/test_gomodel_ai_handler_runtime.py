@@ -1,5 +1,6 @@
 """Focused tests for the direct GoModel OpenAI-compatible chat client."""
 
+import json
 from types import SimpleNamespace
 
 import httpx
@@ -45,6 +46,10 @@ class FakeChatClient:
     def __init__(self, responses=()):
         self.chat = SimpleNamespace(completions=FakeCompletions(responses))
         self.init_args = {}
+        self.closed = False
+
+    async def close(self):
+        self.closed = True
 
 
 class FakeStream:
@@ -101,8 +106,8 @@ def _completion_response(content="ok", tool_calls=None, finish_reason="stop", us
     return SimpleNamespace(choices=[choice], usage=usage)
 
 
-def _stream_chunk(content=None, finish_reason=None, usage=None):
-    delta = SimpleNamespace(content=content)
+def _stream_chunk(content=None, finish_reason=None, usage=None, tool_calls=None):
+    delta = SimpleNamespace(content=content, tool_calls=tool_calls)
     choice = SimpleNamespace(delta=delta, finish_reason=finish_reason)
     return SimpleNamespace(choices=[choice], usage=usage)
 
@@ -130,6 +135,7 @@ async def test_direct_client_preserves_provider_selectors(fake_settings, monkeyp
     assert client.init_args["base_url"] == "https://go-model-endpoint.test/v1"
     assert client.init_args["max_retries"] == 0
     assert "custom_llm_provider" not in payload
+    assert client.closed is True
 
 
 @pytest.mark.asyncio
@@ -183,7 +189,13 @@ async def test_request_forwards_tool_and_response_format_options(fake_settings, 
 
 @pytest.mark.asyncio
 async def test_tool_only_response_is_normalized_without_empty_content_error(fake_settings, monkeypatch):
-    tool_calls = [{"id": "call-1", "type": "function", "function": {"name": "noop", "arguments": "{}"}}]
+    tool_calls = [
+        openai.types.chat.ChatCompletionMessageToolCall(
+            id="call-1",
+            type="function",
+            function={"name": "noop", "arguments": "{}"},
+        )
+    ]
     _patch_client(
         monkeypatch,
         [_completion_response(content=None, tool_calls=tool_calls, finish_reason="tool_calls")],
@@ -193,7 +205,7 @@ async def test_tool_only_response_is_normalized_without_empty_content_error(fake
     response, finish_reason = await handler.chat_completion("openai/gpt-4o", "system", "user")
 
     assert finish_reason == "tool_calls"
-    assert '"tool_calls"' in response
+    assert json.loads(response)["tool_calls"][0]["function"]["name"] == "noop"
 
 
 @pytest.mark.asyncio
@@ -215,6 +227,7 @@ async def test_streaming_request_and_response(fake_settings, monkeypatch):
     assert response == "stream"
     assert finish_reason == "stop"
     assert stream_response.closed is True
+    assert client.closed is True
 
 
 @pytest.mark.asyncio
@@ -222,7 +235,7 @@ async def test_rate_limit_error_is_retried(fake_settings, monkeypatch):
     request = httpx.Request("POST", "https://go-model-endpoint.test/v1/chat/completions")
     error = openai.RateLimitError(
         "rate limit",
-        response=httpx.Response(429, request=request),
+        response=httpx.Response(429, headers={"Retry-After": "0.001"}, request=request),
         body=None,
     )
     client = _patch_client(monkeypatch, [error, _completion_response("ok")])
@@ -233,6 +246,96 @@ async def test_rate_limit_error_is_retried(fake_settings, monkeypatch):
     assert response == "ok"
     assert finish_reason == "stop"
     assert len(client.chat.completions.calls) == 2
+    assert client.closed is True
+
+
+@pytest.mark.asyncio
+async def test_zero_num_retries_makes_one_attempt(fake_settings, monkeypatch):
+    fake_settings.config.values["num_retries"] = 0
+    request = httpx.Request("POST", "https://go-model-endpoint.test/v1/chat/completions")
+    error = openai.RateLimitError(
+        "rate limit",
+        response=httpx.Response(429, request=request),
+        body=None,
+    )
+    client = _patch_client(monkeypatch, [error, _completion_response("unused")])
+    handler = gomodel_ai_handler.GoModelAIHandler()
+
+    with pytest.raises(openai.RateLimitError):
+        await handler.chat_completion("openai/gpt-4o", "system", "user")
+
+    assert len(client.chat.completions.calls) == 1
+    assert client.closed is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retry_enabled, expected_calls", [(False, 1), (True, 2)])
+async def test_timeout_retry_respects_same_model_setting(fake_settings, monkeypatch, retry_enabled, expected_calls):
+    fake_settings.config.values["retry_same_model_on_timeout"] = retry_enabled
+    request = httpx.Request("POST", "https://go-model-endpoint.test/v1/chat/completions")
+    error = openai.APITimeoutError(request=request)
+    client = _patch_client(monkeypatch, [error, _completion_response("ok")])
+    handler = gomodel_ai_handler.GoModelAIHandler()
+
+    if retry_enabled:
+        response, finish_reason = await handler.chat_completion("openai/gpt-4o", "system", "user")
+        assert (response, finish_reason) == ("ok", "stop")
+    else:
+        with pytest.raises(openai.APITimeoutError):
+            await handler.chat_completion("openai/gpt-4o", "system", "user")
+
+    assert len(client.chat.completions.calls) == expected_calls
+    assert client.closed is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retry_enabled, expected_calls", [(False, 1), (True, 2)])
+async def test_length_retry_respects_same_model_setting(fake_settings, monkeypatch, retry_enabled, expected_calls):
+    fake_settings.config.values["retry_same_model_on_length"] = retry_enabled
+    truncated = _completion_response(content=None, finish_reason="length")
+    client = _patch_client(monkeypatch, [truncated, _completion_response("ok")])
+    handler = gomodel_ai_handler.GoModelAIHandler()
+
+    if retry_enabled:
+        response, finish_reason = await handler.chat_completion("openai/gpt-4o", "system", "user")
+        assert (response, finish_reason) == ("ok", "stop")
+    else:
+        with pytest.raises(gomodel_ai_handler.EmptyTruncatedResponseError):
+            await handler.chat_completion("openai/gpt-4o", "system", "user")
+
+    assert len(client.chat.completions.calls) == expected_calls
+    assert client.closed is True
+
+
+@pytest.mark.asyncio
+async def test_streamed_tool_calls_are_preserved(fake_settings, monkeypatch):
+    fake_settings.values["gomodel.force_streaming"] = True
+    first_call = SimpleNamespace(
+        index=0,
+        id="call-1",
+        type="function",
+        function=SimpleNamespace(name="noop", arguments="{"),
+    )
+    final_call = SimpleNamespace(
+        index=0,
+        id=None,
+        type=None,
+        function=SimpleNamespace(name=None, arguments="}"),
+    )
+    stream_response = FakeStream([
+        _stream_chunk(tool_calls=[first_call]),
+        _stream_chunk(finish_reason="tool_calls", tool_calls=[final_call]),
+    ])
+    client = _patch_client(monkeypatch, [stream_response])
+    handler = gomodel_ai_handler.GoModelAIHandler()
+
+    response, finish_reason = await handler.chat_completion("openai/gpt-4o", "system", "user")
+
+    parsed = json.loads(response)
+    assert finish_reason == "tool_calls"
+    assert parsed["tool_calls"][0]["function"] == {"name": "noop", "arguments": "{}"}
+    assert stream_response.closed is True
+    assert client.closed is True
 
 
 @pytest.mark.asyncio

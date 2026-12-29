@@ -21,6 +21,8 @@ from pr_agent.log import get_logger
 
 KEYLESS_GOMODEL_API_KEY = "gomodel-keyless"
 MODEL_RETRIES = 2
+DEFAULT_NUM_RETRIES = 4
+MAX_CONFIG_NUM_RETRIES = 10
 MAX_RETRY_AFTER_SECONDS = 30
 _PROCESS_SESSION_ID = f"pr-agent-{hashlib.sha256(__name__.encode()).hexdigest()[:16]}"
 _IMAGE_HEAD_TIMEOUT_SECONDS = 5
@@ -124,11 +126,48 @@ def _is_rejected_request(exc: BaseException) -> bool:
     return False
 
 
+def _configured_client_retries() -> int:
+    value = get_settings().config.get("num_retries", None)
+    if value is None:
+        return DEFAULT_NUM_RETRIES
+    try:
+        parsed = int(str(value).strip())
+    except (TypeError, ValueError, OverflowError):
+        get_logger().warning(f"Ignoring invalid config.num_retries: {value!r}")
+        return DEFAULT_NUM_RETRIES
+    if parsed < 0:
+        get_logger().warning(f"Ignoring negative config.num_retries: {parsed}")
+        return DEFAULT_NUM_RETRIES
+    if parsed > MAX_CONFIG_NUM_RETRIES:
+        get_logger().warning(f"Clamping config.num_retries from {parsed} to {MAX_CONFIG_NUM_RETRIES}")
+        return MAX_CONFIG_NUM_RETRIES
+    return parsed
+
+
+def _should_retry_same_model(exc: BaseException) -> bool:
+    if isinstance(exc, (
+        openai.BadRequestError,
+        openai.UnprocessableEntityError,
+        openai.AuthenticationError,
+        openai.PermissionDeniedError,
+    )):
+        return False
+    if isinstance(exc, openai.APITimeoutError):
+        return _as_bool_setting(
+            get_settings().config.get("retry_same_model_on_timeout", True),
+            setting_name="CONFIG.RETRY_SAME_MODEL_ON_TIMEOUT",
+        )
+    if isinstance(exc, EmptyTruncatedResponseError):
+        return _as_bool_setting(
+            get_settings().config.get("retry_same_model_on_length", False),
+            setting_name="CONFIG.RETRY_SAME_MODEL_ON_LENGTH",
+        )
+    return isinstance(exc, openai.APIError)
+
+
 def _stop_same_model_retries(retry_state: RetryCallState) -> bool:
     if _is_rejected_request(retry_state.outcome.exception()):
-        return retry_state.attempt_number > _coerce_positive_int(
-            get_settings().config.get("num_retries", None), 4
-        )
+        return retry_state.attempt_number > _configured_client_retries()
     return retry_state.attempt_number >= MODEL_RETRIES
 
 
@@ -229,11 +268,24 @@ class GoModelAIHandler(BaseAiHandler):
     @staticmethod
     def _response_content(message):
         content = GoModelAIHandler._message_content(message)
-        if content and not content.isspace():
-            return content
         tool_calls = getattr(message, "tool_calls", None)
         if tool_calls:
-            return json.dumps({"type": "tool_calls", "tool_calls": tool_calls})
+            serialized_tool_calls = []
+            for tool_call in tool_calls:
+                if isinstance(tool_call, dict):
+                    serialized = tool_call
+                else:
+                    model_dump = getattr(tool_call, "model_dump", None)
+                    serialized = model_dump(exclude_none=True) if callable(model_dump) else None
+                if isinstance(serialized, dict):
+                    serialized_tool_calls.append(serialized)
+            if serialized_tool_calls:
+                return json.dumps(
+                    {"type": "tool_calls", "content": content, "tool_calls": serialized_tool_calls},
+                    ensure_ascii=False,
+                )
+        if content and not content.isspace():
+            return content
         return content
 
     @staticmethod
@@ -420,7 +472,7 @@ class GoModelAIHandler(BaseAiHandler):
             return content
         get_logger().warning(f"Empty content in model response, finish_reason: {finish_reason}")
         message = f"Empty content in model response (finish_reason: {finish_reason})"
-        request = httpx.Request("POST", model)
+        request = httpx.Request("POST", "https://gomodel.invalid/v1/chat/completions")
         if finish_reason == "length":
             raise EmptyTruncatedResponseError(message, request=request, body=None)
         raise openai.APIError(message, request=request, body=None)
@@ -440,7 +492,7 @@ class GoModelAIHandler(BaseAiHandler):
         return response_log
 
     @retry(
-        retry=retry_if_exception(_is_rejected_request),
+        retry=retry_if_exception(_should_retry_same_model),
         stop=_stop_same_model_retries,
         wait=_same_model_retry_wait,
         reraise=True,
@@ -499,7 +551,7 @@ class GoModelAIHandler(BaseAiHandler):
                 if not getattr(response, "choices", None):
                     raise openai.APIError(
                         f"No choices in model response from {gateway_model}",
-                        request=httpx.Request("POST", gateway_model),
+                        request=httpx.Request("POST", "https://gomodel.invalid/v1/chat/completions"),
                         body=None,
                     )
                 message = response.choices[0].message
@@ -524,9 +576,12 @@ class GoModelAIHandler(BaseAiHandler):
         except Exception as error:
             get_logger().warning(f"Unknown error during LLM inference: {error}")
             raise
+        finally:
+            await self._close_client(client)
 
     async def _consume_stream(self, response, model: str) -> tuple[str, str | None, object]:
         content_parts = []
+        tool_calls: dict[int, dict] = {}
         finish_reason = None
         usage = None
         try:
@@ -539,11 +594,51 @@ class GoModelAIHandler(BaseAiHandler):
                     content = _stream_delta_content(choice.delta)
                     if content:
                         content_parts.append(content)
+                    for tool_call in getattr(choice.delta, "tool_calls", None) or []:
+                        if isinstance(tool_call, dict):
+                            index = tool_call.get("index")
+                            call_id = tool_call.get("id")
+                            call_type = tool_call.get("type")
+                            function = tool_call.get("function") or {}
+                        else:
+                            index = getattr(tool_call, "index", None)
+                            call_id = getattr(tool_call, "id", None)
+                            call_type = getattr(tool_call, "type", None)
+                            function = getattr(tool_call, "function", None)
+                        if not isinstance(index, int) or isinstance(index, bool) or index < 0:
+                            index = len(tool_calls)
+                        normalized = tool_calls.setdefault(
+                            index,
+                            {"id": None, "type": "function", "function": {"name": "", "arguments": ""}},
+                        )
+                        if isinstance(call_id, str) and call_id:
+                            normalized["id"] = call_id
+                        if isinstance(call_type, str) and call_type:
+                            normalized["type"] = call_type
+                        if isinstance(function, dict):
+                            name = function.get("name")
+                            arguments = function.get("arguments")
+                        else:
+                            name = getattr(function, "name", None)
+                            arguments = getattr(function, "arguments", None)
+                        if isinstance(name, str):
+                            normalized["function"]["name"] += name
+                        if isinstance(arguments, str):
+                            normalized["function"]["arguments"] += arguments
                     if choice.finish_reason:
                         finish_reason = choice.finish_reason
         finally:
             await self._close_stream(response)
         content = "".join(content_parts)
+        if tool_calls:
+            content = json.dumps(
+                {
+                    "type": "tool_calls",
+                    "content": content,
+                    "tool_calls": [tool_calls[index] for index in sorted(tool_calls)],
+                },
+                ensure_ascii=False,
+            )
         content = self._assert_content(content, finish_reason, model)
         return content, finish_reason, usage
 
@@ -558,6 +653,18 @@ class GoModelAIHandler(BaseAiHandler):
                 await result
         except Exception as error:
             get_logger().warning(f"Failed to close streaming response: {type(error).__name__}")
+
+    @staticmethod
+    async def _close_client(client):
+        close = getattr(client, "close", None) or getattr(client, "aclose", None)
+        if not callable(close):
+            return
+        try:
+            result = close()
+            if hasattr(result, "__await__"):
+                await result
+        except Exception as error:
+            get_logger().warning(f"Failed to close GoModel client: {type(error).__name__}")
 
     async def chat_completion(
         self,
@@ -588,9 +695,12 @@ class GoModelAIHandler(BaseAiHandler):
     async def probe_completion(self, model: str, *, max_tokens: int = 10, timeout: int = 10) -> None:
         gateway_model = self._gateway_model(model)
         client = self._client()
-        await client.chat.completions.create(
-            model=gateway_model,
-            messages=[{"role": "user", "content": "ok"}],
-            max_tokens=max_tokens,
-            timeout=timeout,
-        )
+        try:
+            await client.chat.completions.create(
+                model=gateway_model,
+                messages=[{"role": "user", "content": "ok"}],
+                max_tokens=max_tokens,
+                timeout=timeout,
+            )
+        finally:
+            await self._close_client(client)

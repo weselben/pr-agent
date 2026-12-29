@@ -15,7 +15,7 @@ from pr_agent.algo import STREAMING_REQUIRED_MODELS
 from pr_agent.algo.ai_handlers.base_ai_handler import BaseAiHandler
 from pr_agent.algo.instruction_context import append_protected_system_instructions
 from pr_agent.algo.run_details import record_ai_call
-from pr_agent.algo.setting_utils import _as_bool_setting
+from pr_agent.algo.setting_utils import _as_bool_setting, normalize_setting_list
 from pr_agent.config_loader import get_settings, global_settings
 from pr_agent.log import get_logger
 
@@ -52,8 +52,7 @@ def _coerce_positive_int(value, default=0):
 
 
 def _model_matches_setting(model: str, values) -> bool:
-    if not isinstance(values, (list, tuple, set)):
-        values = [values]
+    values = normalize_setting_list(values, split_commas=True)
     normalized = model.lower()
     return any(
         normalized == str(value).lower() or normalized.endswith(f"/{str(value).lower()}")
@@ -344,7 +343,10 @@ class GoModelAIHandler(BaseAiHandler):
         image_path: str | None = None,
     ) -> list[dict]:
         system_prompt = append_protected_system_instructions(system_prompt)
-        combine_prompts = bool(self._settings.config.get("custom_reasoning_model", False))
+        combine_prompts = _as_bool_setting(
+            self._settings.config.get("custom_reasoning_model", False),
+            setting_name="CONFIG.CUSTOM_REASONING_MODEL",
+        )
         if combine_prompts:
             user_prompt = f"{system_prompt}\n\n\n{user_prompt}"
             content: str | list[dict] = user_prompt
@@ -380,7 +382,9 @@ class GoModelAIHandler(BaseAiHandler):
         request_extra_body=None,
     ) -> dict:
         payload = {"model": model, "messages": messages}
-        no_temperature_models = self._settings.config.get("no_temperature_models", []) or []
+        no_temperature_models = normalize_setting_list(
+            self._settings.config.get("no_temperature_models", []), split_commas=True
+        )
         if not _model_matches_setting(model, no_temperature_models):
             payload["temperature"] = temperature
         max_output_tokens = _coerce_positive_int(self._settings.config.get("max_output_tokens", 0), 0)
@@ -528,8 +532,9 @@ class GoModelAIHandler(BaseAiHandler):
             user,
             image_path=img_path,
         )
-        stream = self._requires_streaming(gateway_model) or bool(
-            self._settings.get("gomodel.force_streaming", False)
+        stream = self._requires_streaming(gateway_model) or _as_bool_setting(
+            self._settings.get("gomodel.force_streaming", False),
+            setting_name="GOMODEL.FORCE_STREAMING",
         )
         payload = self._build_payload(
             gateway_model,

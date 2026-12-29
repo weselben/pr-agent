@@ -164,6 +164,29 @@ async def test_request_maps_special_fields_into_extra_body(fake_settings, monkey
     assert "repetition_penalty" not in payload
 
 
+def test_comma_delimited_no_temperature_setting_is_split(fake_settings, monkeypatch):
+    fake_settings.config.values["no_temperature_models"] = "gpt-4o,o1"
+    handler = gomodel_ai_handler.GoModelAIHandler()
+
+    payload = handler._build_payload(
+        "openai/gpt-4o",
+        [{"role": "user", "content": "user"}],
+        0.2,
+    )
+
+    assert "temperature" not in payload
+
+
+def test_string_false_does_not_combine_prompts(fake_settings):
+    fake_settings.config.values["custom_reasoning_model"] = "false"
+    handler = gomodel_ai_handler.GoModelAIHandler()
+
+    messages = handler.build_request_messages("openai/gpt-4o", "system", "user")
+
+    assert [message["role"] for message in messages] == ["system", "user"]
+    assert messages[1]["content"] == "user"
+
+
 @pytest.mark.asyncio
 async def test_request_forwards_tool_and_response_format_options(fake_settings, monkeypatch):
     client = _patch_client(monkeypatch, [_completion_response("ok")])
@@ -228,6 +251,17 @@ async def test_streaming_request_and_response(fake_settings, monkeypatch):
     assert finish_reason == "stop"
     assert stream_response.closed is True
     assert client.closed is True
+
+
+@pytest.mark.asyncio
+async def test_string_false_does_not_force_streaming(fake_settings, monkeypatch):
+    fake_settings.values["gomodel.force_streaming"] = "false"
+    client = _patch_client(monkeypatch, [_completion_response("ok")])
+    handler = gomodel_ai_handler.GoModelAIHandler()
+
+    await handler.chat_completion("openai/gpt-4o", "system", "user")
+
+    assert client.chat.completions.calls[0].get("stream", False) is False
 
 
 @pytest.mark.asyncio

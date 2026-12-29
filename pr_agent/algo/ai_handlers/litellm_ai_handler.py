@@ -211,6 +211,7 @@ PROVIDER_SETTING_PATHS = {
     "deepinfra": {"api_key": "DEEPINFRA.KEY"},
     "deepseek": {"api_key": "DEEPSEEK.KEY"},
     "gemini": {"api_key": "GOOGLE_AI_STUDIO.GEMINI_API_KEY"},
+    "gomodel": {"api_key": "GOMODEL.API_KEY", "api_base": "GOMODEL.API_BASE"},
     "groq": {"api_key": "GROQ.KEY"},
     "huggingface": {"api_key": "HUGGINGFACE.KEY", "api_base": "HUGGINGFACE.API_BASE"},
     "mistral": {"api_key": "MISTRAL.KEY"},
@@ -745,6 +746,23 @@ class LiteLLMAIHandler(BaseAiHandler):
             "otel" in (getattr(litellm, name, None) or [])
             for name in ("callbacks", "success_callback", "failure_callback", "service_callback")
         )
+
+    @staticmethod
+    def _is_gomodel_request(model: str) -> bool:
+        """Identify request-local GoModel aliases routed through OpenAI-compatible APIs."""
+        return isinstance(model, str) and model.startswith("gomodel/")
+
+    @staticmethod
+    def _gomodel_route(model: str) -> tuple[str, str, str] | None:
+        """Return the provider, routed model, and transport model for GoModel aliases."""
+        if not LiteLLMAIHandler._is_gomodel_request(model):
+            return None
+        model_id = model.removeprefix("gomodel/")
+        if not model_id:
+            raise ValueError(
+                "GoModel model ID was not resolved for this request; set config.model to gomodel/<model-id>"
+            )
+        return "openai_like", f"openai_like/{model_id}", model
 
     def _snapshot_provider_request_params(self, settings) -> dict:
         """Capture provider credentials and endpoints for this handler instance."""
@@ -1597,6 +1615,31 @@ class LiteLLMAIHandler(BaseAiHandler):
         provider_params = getattr(self, "_provider_request_params", {})
         provider_environment_api_keys = getattr(self, "_provider_environment_api_keys", {})
         openai_api_base_is_azure = getattr(self, "_openai_api_base_is_azure", getattr(self, "azure", False))
+        if provider == "openai_like" and self._is_gomodel_request(transport_model or model):
+            gomodel_params = provider_params.get("gomodel", {})
+            api_base = gomodel_params.get("api_base")
+            if not api_base:
+                raise ValueError("GoModel API base was not resolved for this request; set GOMODEL.API_BASE")
+            params = {}
+            api_key = gomodel_params.get("api_key") or provider_environment_api_keys.get("gomodel")
+            if api_key:
+                params["api_key"] = api_key
+            params["api_base"] = api_base
+            if not api_key and any((
+                provider_params.get("openai", {}).get("api_key"),
+                getattr(litellm, "api_key", None),
+                getattr(litellm, "openai_key", None),
+                _has_provider_api_key_global(provider),
+                provider_environment_api_keys.get("openai"),
+                provider_environment_api_keys.get(provider),
+                _has_live_provider_api_key_environment(provider),
+                os.environ.get("OPENAI_API_KEY"),
+            )):
+                params["api_key"] = DUMMY_LITELLM_API_KEY
+            request_headers = _request_local_openai_headers(transport_provider, model=transport_model or model)
+            if request_headers is not None:
+                params["headers"] = request_headers
+            return self._finalize_provider_request_params(provider, params)
         if provider in OPENAI_COMPATIBLE_REQUEST_PROVIDERS:
             openai_params = {} if openai_api_base_is_azure else provider_params.get("openai", {})
             params = {
@@ -3266,7 +3309,12 @@ class LiteLLMAIHandler(BaseAiHandler):
         bedrock_guardrail_config = self._resolve_bedrock_guardrail_config()
         custom_llm_provider = self._custom_llm_provider
         user_model = model
-        routed_model = self._route_model_for_request(user_model, custom_llm_provider, configured_deployment_id)
+        transport_model = None
+        gomodel_route = self._gomodel_route(user_model)
+        if gomodel_route:
+            custom_llm_provider, routed_model, transport_model = gomodel_route
+        else:
+            routed_model = self._route_model_for_request(user_model, custom_llm_provider, configured_deployment_id)
         completion_model = self._normalize_gpt5_model_for_request(routed_model, user_model, custom_llm_provider)
         request_provider = self._resolve_configured_request_provider(routed_model, custom_llm_provider)
         self._check_bedrock_guardrail_route(bedrock_guardrail_config, completion_model, request_provider)
@@ -3292,7 +3340,7 @@ class LiteLLMAIHandler(BaseAiHandler):
                 routed_model,
                 provider=request_provider,
                 transport_provider=custom_llm_provider or None,
-                transport_model=deployment_id or completion_model,
+                transport_model=deployment_id or transport_model or completion_model,
                 aws_request_credentials=aws_request_credentials,
             )
             try:
@@ -3840,7 +3888,13 @@ class LiteLLMAIHandler(BaseAiHandler):
         bedrock_guardrail_config = self._resolve_bedrock_guardrail_config()
         custom_llm_provider = self._custom_llm_provider
         configured_deployment_id = self.deployment_id
-        routed_model = self._route_model_for_request(model, custom_llm_provider, configured_deployment_id)
+        user_model = model
+        transport_model = None
+        gomodel_route = self._gomodel_route(user_model)
+        if gomodel_route:
+            custom_llm_provider, routed_model, transport_model = gomodel_route
+        else:
+            routed_model = self._route_model_for_request(user_model, custom_llm_provider, configured_deployment_id)
         request_provider = self._resolve_configured_request_provider(routed_model, custom_llm_provider)
         self._check_bedrock_guardrail_route(bedrock_guardrail_config, routed_model, request_provider)
         deployment_id = self._request_deployment_id(routed_model, request_provider, configured_deployment_id)
@@ -3879,7 +3933,7 @@ class LiteLLMAIHandler(BaseAiHandler):
                 routed_model,
                 provider=request_provider,
                 transport_provider=custom_llm_provider or None,
-                transport_model=deployment_id or kwargs["model"],
+                transport_model=deployment_id or transport_model or kwargs["model"],
                 aws_request_credentials=aws_request_credentials,
             ))
             if custom_llm_provider:

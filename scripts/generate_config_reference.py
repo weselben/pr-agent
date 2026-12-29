@@ -101,6 +101,7 @@ SECTION_DOCS = {
     "github_app": ("GitHub App", "../usage-guide/automations_and_usage.md#github-app"),
     "gitlab": ("GitLab", "../usage-guide/automations_and_usage.md#gitlab-webhook"),
     "gitea": ("Gitea", "../usage-guide/automations_and_usage.md#gitea-webhook"),
+    "gomodel": ("GoModel", "../usage-guide/changing_a_model.md#gomodel"),
     "bitbucket": ("Bitbucket", "../usage-guide/automations_and_usage.md#bitbucket-app"),
     "bitbucket_app": ("Bitbucket App", "../usage-guide/automations_and_usage.md#bitbucket-app"),
     "local": ("Local git provider", "../usage-guide/local_git_provider.md#when-to-use-it"),

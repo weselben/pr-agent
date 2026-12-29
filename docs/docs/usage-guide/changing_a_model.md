@@ -955,6 +955,39 @@ If the relevant model doesn't appear [here](https://github.com/the-pr-agent/pr-a
 4. Most reasoning models do not support chat-style inputs (`system` and `user` messages) or temperature settings.
    To bypass chat templates and temperature controls, set `config.custom_reasoning_model = true` in your configuration file.
 
+### GoModel
+
+Set `config.model` to a GoModel model ID and configure the endpoint with the `[gomodel]` section:
+
+```toml
+[config]
+model = "gomodel/<model-id>"
+fallback_models = []
+custom_model_max_tokens = 32000 # example; use the model or endpoint's supported input-token limit
+
+[gomodel]
+api_base = "<your-go model-endpoint>"
+```
+
+Store the key in `.secrets.toml` when the endpoint requires authentication:
+
+```toml
+[gomodel]
+api_key = "<your-go model-key>"
+```
+
+You can supply the endpoint and key as `GOMODEL__API_BASE` and `GOMODEL__API_KEY`, or as
+`GOMODEL_API_BASE` and `GOMODEL_API_KEY`. GoModel requests use LiteLLM's
+`openai_like` transport; PR-Agent preserves the `gomodel/<model-id>` value for display and metadata.
+
+If an endpoint requires streaming, use the existing LiteLLM controls with the GoModel endpoint:
+
+```toml
+[litellm]
+force_streaming_custom_llm_provider = "openai_like"
+force_streaming_api_base_substrings = ["<endpoint-substring>"]
+```
+
 ## Dedicated parameters
 
 ### OpenAI models

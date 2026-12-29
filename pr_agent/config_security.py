@@ -63,9 +63,12 @@ REPO_HOST_ONLY_KEYS_BY_SECTION = {
     # The trusted Host may disable the App-mode override, but repository files
     # must not switch authentication away from the verified installation.
     "github_app": frozenset({"override_deployment_type"}),
-    # GoModel token counting sends rendered prompt text to this endpoint, so a reviewed
-    # repository must not be able to choose it. The host's configured endpoint stays trusted.
-    "gomodel": frozenset({"api_base"}),
+    # Inference and token counting both use the host's GoModel gateway credentials. A reviewed
+    # repository must not redirect requests, replace the gateway key, or attach routing headers.
+    "gomodel": frozenset({
+        "api_base", "api_key", "extra_headers", "add_session_id_to_requests",
+        "force_streaming", "turn_off_message_logging",
+    }),
     "gitlab": frozenset({"auth_type", "ssl_verify"}),
     "huggingface": frozenset({"api_base"}),
     # Jira lookups use the host's Atlassian credentials, so the reviewed repository must not
@@ -202,9 +205,8 @@ def should_skip_config_key(section: str, key: str, skip_keys=()) -> bool:
 # such as `/review --github_action_config.fail_on_command_errors=false` could turn a failed review
 # into a green workflow; the workflow's operator sets it instead.
 # reasoning_effort, openrouter.reasoning_max_tokens and pr_similar_issue.max_issues_to_scan raise
-# model spend, and add_user_to_requests / litellm.add_session_id_to_requests send the PR's host and
-# repository path to the model provider. litellm.turn_off_message_logging sets a LiteLLM process
-# global, so one comment would silence callbacks for every later request on the server.
+# model spend, and add_user_to_requests / gomodel.add_session_id_to_requests send the PR's host and
+# repository path to the model provider. Message-log controls are host-owned privacy settings.
 CLI_HOST_ONLY_KEYS_BY_SECTION = {
     "config": frozenset({
         "add_user_to_requests",
@@ -223,6 +225,7 @@ CLI_HOST_ONLY_KEYS_BY_SECTION = {
         "system_instructions",
     }),
     "github_action_config": frozenset({"fail_on_command_errors"}),
+    "gomodel": frozenset({"add_session_id_to_requests", "force_streaming", "turn_off_message_logging"}),
     "ignore": frozenset({"regex"}),
     "litellm": frozenset({"add_session_id_to_requests", "turn_off_message_logging"}),
     "openrouter": frozenset({"reasoning_effort", "reasoning_max_tokens"}),

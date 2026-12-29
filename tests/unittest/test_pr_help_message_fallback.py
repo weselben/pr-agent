@@ -610,7 +610,7 @@ async def test_empty_claude_system_prompt_is_normalized_before_fitting(help_comm
     get_settings().set("pr_help_prompts.system", "")
     get_settings().set("pr_help_prompts.user", "{{ snippets }}")
     monkeypatch.setattr(command, "_get_prompt_budget", lambda _model: 80)
-    command.ai_handler.normalize_request_prompts = pr_help_message.LiteLLMAIHandler.normalize_request_prompts
+    command.ai_handler.normalize_request_prompts = pr_help_message.GoModelAIHandler.normalize_request_prompts
     counted_system_prompts = []
 
     def count_normalized_prompts(*, messages, **_kwargs):

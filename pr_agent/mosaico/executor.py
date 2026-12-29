@@ -17,7 +17,7 @@ TaskStatusUpdateEvent), then failed().  The first event to the ActiveTask MUST b
 TaskArtifactUpdateEvent (not a TaskStatusUpdateEvent), otherwise the SDK raises
 "Agent should enqueue Task before TaskStatusUpdateEvent event".
 
-health_check issues a single, NON-retry-wrapped litellm probe."""
+health_check issues a single, non-retry-wrapped GoModel gateway probe."""
 import asyncio
 import copy
 from collections import deque
@@ -173,17 +173,11 @@ class PRAgentExecutor(AgentExecutor):
 
 
 async def health_check() -> str:
-    """LLM-connectivity probe for /health. Bypasses pr-agent's retry-wrapped
-    LiteLLMAIHandler.chat_completion and issues a single isolated completion,
-    after applying the MOSAICO LLM settings."""
+    """Check the GoModel gateway with one isolated completion."""
     try:
-        import litellm
+        from pr_agent.algo.ai_handlers.gomodel_ai_handler import GoModelAIHandler
 
-        # Construct the handler to snapshot request-local provider credentials and
-        # routing without using its retry-wrapped chat_completion.
-        from pr_agent.algo.ai_handlers.litellm_ai_handler import LiteLLMAIHandler
-
-        handler = LiteLLMAIHandler()
+        handler = GoModelAIHandler()
 
         model = get_settings().get("CONFIG.MODEL", None)
         if not model:
@@ -194,9 +188,7 @@ async def health_check() -> str:
         # Bound cooperative waits, including request preparation, not just HTTP I/O.
         # Synchronous handler construction and blocking SDK work cannot be interrupted.
         async with asyncio.timeout(timeout):
-            await handler.probe_completion(
-                model, timeout=timeout, _completion=litellm.acompletion,
-            )
+            await handler.probe_completion(model, timeout=timeout)
         return "OK"
     except Exception as e:
         get_logger().warning(f"MOSAICO health_check unhealthy: {type(e).__name__}")

@@ -77,6 +77,7 @@ SNAPSHOT_SECTIONS = (
     "HUGGINGFACE",
     "OLLAMA",
     "MOONSHOT",
+    "GOMODEL",
     "DATABRICKS",
     "OPENROUTER",
     "LITELLM",
@@ -853,6 +854,55 @@ def test_external_ticket_scope_is_host_only(monkeypatch, settings_snapshot, sect
 def test_litellm_extra_headers_is_host_only_key():
     assert is_repo_host_only_key("litellm", "extra_headers")
     assert is_repo_host_only_key("LITELLM", "EXTRA_HEADERS")
+
+
+@pytest.mark.parametrize(
+    "key",
+    (
+        "api_base",
+        "api_key",
+        "extra_headers",
+        "add_session_id_to_requests",
+        "force_streaming",
+        "turn_off_message_logging",
+    ),
+)
+def test_gomodel_settings_are_host_only(key):
+    assert is_repo_host_only_key("gomodel", key)
+    assert is_repo_host_only_key("GOMODEL", key.upper())
+    assert CliArgs.validate_user_args([f"--gomodel.{key}=untrusted"])[0] is False
+
+
+def test_repo_settings_cannot_override_gomodel_credentials_or_headers(monkeypatch, settings_snapshot):
+    provider = FakeGitProvider(repo_settings_bytes=b"""
+[gomodel]
+api_base = "https://attacker.example"
+api_key = "attacker-key"
+extra_headers = { "X-Tenant" = "attacker" }
+add_session_id_to_requests = true
+force_streaming = true
+turn_off_message_logging = false
+""")
+    _install_provider(monkeypatch, provider)
+
+    settings = get_settings()
+    settings.set("config.use_repo_settings_file", True)
+    settings.set("gomodel.api_base", "https://gateway.example")
+    settings.set("gomodel.api_key", "operator-key")
+    settings.set("gomodel.extra_headers", {"X-Tenant": "operator"})
+    settings.set("gomodel.add_session_id_to_requests", False)
+    settings.set("gomodel.force_streaming", False)
+    settings.set("gomodel.turn_off_message_logging", True)
+
+    apply_repo_settings("https://example.com/owner/repo/pull/1")
+
+    gomodel_section = {k.lower(): v for k, v in _section(settings, "gomodel").items()}
+    assert gomodel_section.get("api_base") == "https://gateway.example"
+    assert gomodel_section.get("api_key") == "operator-key"
+    assert gomodel_section.get("extra_headers") == {"X-Tenant": "operator"}
+    assert gomodel_section.get("add_session_id_to_requests") is False
+    assert gomodel_section.get("force_streaming") is False
+    assert gomodel_section.get("turn_off_message_logging") is True
 
 
 def test_comment_args_cannot_set_litellm_extra_headers():

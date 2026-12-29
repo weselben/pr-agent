@@ -9,6 +9,7 @@ import aiohttp
 import httpx
 import openai
 from openai import AsyncOpenAI
+from starlette_context import context
 from tenacity import RetryCallState, retry, retry_if_exception, wait_random_exponential
 
 from pr_agent.algo import STREAMING_REQUIRED_MODELS
@@ -35,11 +36,14 @@ _IMAGE_NOT_ALIVE_MESSAGE = (
 
 def message_logging_disabled(settings=None) -> bool:
     """Whether prompts and responses are omitted from PR-Agent debug logs."""
-    key = "GOMODEL.TURN_OFF_MESSAGE_LOGGING"
     active_settings = settings or get_settings()
-    return (
-        _as_bool_setting(global_settings.get(key, False), setting_name=key)
-        or _as_bool_setting(active_settings.get(key, False), setting_name=key)
+    keys = ("GOMODEL.TURN_OFF_MESSAGE_LOGGING", "LITELLM.TURN_OFF_MESSAGE_LOGGING")
+    if context.exists() and context.get("_pr_agent_host_message_logging_disabled", False):
+        return True
+    return any(
+        _as_bool_setting(source.get(key, False), setting_name=key)
+        for source in (global_settings, active_settings)
+        for key in keys
     )
 
 
@@ -222,17 +226,64 @@ class GoModelAIHandler(BaseAiHandler):
 
     @property
     def deployment_id(self):
+        per_attempt = self._settings.get("openai.deployment_id", None)
+        if per_attempt not in (None, ""):
+            return per_attempt
         return self._settings.get("gomodel.deployment_id", None)
 
     def prompt_cache_active(self, model: str, *, prompt_tokens: int | None = None) -> bool:
-        return False
+        return self._is_claude_model(model) and any(
+            isinstance(point, dict)
+            and point.get("location") == "message"
+            and point.get("role") == "system"
+            for point in self._cache_control_injection_points()
+        )
+
+    @staticmethod
+    def _is_claude_model(model: str) -> bool:
+        return isinstance(model, str) and "claude" in model.lower()
+
+    def _cache_control_injection_points(self) -> list[dict]:
+        value = self._settings.get("gomodel.cache_control_injection_points", None)
+        if value in (None, "", []):
+            value = self._settings.get("litellm.cache_control_injection_points", [])
+        if isinstance(value, str):
+            try:
+                value = json.loads(value)
+            except json.JSONDecodeError as error:
+                raise ValueError("GOMODEL.CACHE_CONTROL_INJECTION_POINTS contains invalid JSON") from error
+        if value in (None, "", []):
+            return []
+        if not isinstance(value, list) or any(not isinstance(point, dict) for point in value):
+            raise ValueError("GOMODEL.CACHE_CONTROL_INJECTION_POINTS must be a JSON/TOML array of objects")
+        return value
+
+    def _apply_prompt_cache_control(self, messages: list[dict], model: str) -> None:
+        if not self._is_claude_model(model):
+            return
+        for point in self._cache_control_injection_points():
+            if point.get("location") != "message" or not isinstance(point.get("role"), str):
+                continue
+            message = next((item for item in messages if item.get("role") == point["role"]), None)
+            if message is None:
+                continue
+            control = point.get("control") or {"type": "ephemeral"}
+            content = message.get("content")
+            if isinstance(content, str):
+                message["content"] = [{"type": "text", "text": content, "cache_control": control}]
+            elif isinstance(content, list) and content:
+                last_text = next(
+                    (part for part in reversed(content) if isinstance(part, dict) and part.get("type") == "text"),
+                    None,
+                )
+                if last_text is not None:
+                    last_text["cache_control"] = control
 
     @staticmethod
     def _is_gomodel_request(model: str) -> bool:
         return isinstance(model, str) and model.startswith("gomodel/")
 
-    @staticmethod
-    def _gateway_model(model: str) -> str:
+    def _gateway_model(self, model: str) -> str:
         if not isinstance(model, str) or not model.strip():
             raise ValueError("GoModel model ID is required")
         model = model.strip()
@@ -240,10 +291,22 @@ class GoModelAIHandler(BaseAiHandler):
             model = model.removeprefix("gomodel/")
         if not model:
             raise ValueError("GoModel model ID was not resolved; use gomodel/<model-id>")
+        deployment_id = self.deployment_id
+        if deployment_id and (
+            model.startswith("azure/") or str(self._settings.get("openai.api_type", "")).lower() == "azure"
+        ):
+            return f"azure/{deployment_id}"
         return model
 
     def _requires_streaming(self, model: str) -> bool:
         return _model_matches_setting(model, STREAMING_REQUIRED_MODELS)
+
+    @staticmethod
+    def normalize_request_prompts(model: str, system_prompt: str, user_prompt: str) -> tuple[str, str]:
+        """Normalize prompts before token fitting and request construction."""
+        if isinstance(model, str) and "claude" in model.lower() and not system_prompt:
+            system_prompt = "No system prompt provided"
+        return system_prompt, user_prompt
 
     @staticmethod
     def _message_content(message):
@@ -394,6 +457,26 @@ class GoModelAIHandler(BaseAiHandler):
         reasoning_effort = self._settings.config.get("reasoning_effort", None)
         repetition_penalty = self._settings.config.get("repetition_penalty", None)
         extra_body = dict(request_extra_body or {})
+        configured_extra_body = self._settings.get("gomodel.extra_body", None)
+        if not configured_extra_body:
+            configured_extra_body = self._settings.get("litellm.extra_body", None)
+        if configured_extra_body:
+            if isinstance(configured_extra_body, str):
+                try:
+                    configured_extra_body = json.loads(configured_extra_body)
+                except json.JSONDecodeError as error:
+                    raise ValueError("GOMODEL.EXTRA_BODY contains invalid JSON") from error
+            if not isinstance(configured_extra_body, dict):
+                raise ValueError("GOMODEL.EXTRA_BODY must be a JSON object")
+            allowed_keys = {"processing_mode", "service_tier", "chat_template_kwargs", "thinking_token_budget"}
+            unsupported_keys = set(configured_extra_body) - allowed_keys
+            if unsupported_keys:
+                raise ValueError(f"GOMODEL.EXTRA_BODY contains unsupported keys: {', '.join(sorted(unsupported_keys))}")
+            collisions = set(configured_extra_body) & (set(payload) | set(extra_body))
+            if collisions:
+                names = ", ".join(sorted(collisions))
+                raise ValueError(f"GOMODEL.EXTRA_BODY cannot override existing parameters: {names}")
+            extra_body.update(configured_extra_body)
         if reasoning_effort:
             extra_body.setdefault("reasoning_effort", str(reasoning_effort))
         if repetition_penalty is not None:
@@ -521,8 +604,7 @@ class GoModelAIHandler(BaseAiHandler):
                 get_logger().error(image_error)
                 return image_error, "error"
 
-        if 'claude' in gateway_model and not system:
-            system = "No system prompt provided"
+        system, user = self.normalize_request_prompts(gateway_model, system, user)
         hide_message_logs = message_logging_disabled(self._settings)
         if not hide_message_logs:
             get_logger().debug("Prompts", artifact={"system": system, "user": user})
@@ -532,6 +614,7 @@ class GoModelAIHandler(BaseAiHandler):
             user,
             image_path=img_path,
         )
+        self._apply_prompt_cache_control(messages, gateway_model)
         stream = self._requires_streaming(gateway_model) or _as_bool_setting(
             self._settings.get("gomodel.force_streaming", False),
             setting_name="GOMODEL.FORCE_STREAMING",

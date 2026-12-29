@@ -34,20 +34,25 @@ _metadata_cache_lock = Lock()
 
 
 def is_gomodel_model(model) -> bool:
-    """Identify a request-local GoModel alias."""
-    return isinstance(model, str) and model.startswith(GOMODEL_MODEL_PREFIX)
+    """Identify models routed through an explicitly configured GoModel gateway."""
+    if not isinstance(model, str) or not model.strip():
+        return False
+    if model.startswith(GOMODEL_MODEL_PREFIX):
+        return True
+    try:
+        settings = get_settings()
+        api_base = settings.get("GOMODEL.API_BASE", None) or os.environ.get("GOMODEL_API_BASE")
+    except Exception:
+        return False
+    return isinstance(api_base, str) and bool(api_base.strip())
 
 
 def _model_id(model: str) -> str:
     if not is_gomodel_model(model):
-        raise GoModelError(f"Model '{model}' is not a GoModel alias")
-    model_id = model.removeprefix(GOMODEL_MODEL_PREFIX)
+        raise GoModelError("Model ID is required")
+    model_id = model.strip().removeprefix(GOMODEL_MODEL_PREFIX)
     if not model_id:
-        raise GoModelError(
-            "GoModel model ID was not resolved; set config.model to gomodel/<model-id>"
-        )
-    if model_id != model_id.strip():
-        raise GoModelError("GoModel model ID must not begin or end with whitespace")
+        raise GoModelError("GoModel model ID was not resolved")
     return model_id
 
 
@@ -62,7 +67,10 @@ def _request_route() -> tuple[str, str | None, int]:
         timeout_seconds = max(1, int(timeout))
     except (TypeError, ValueError, OverflowError):
         timeout_seconds = 120
-    return api_base.rstrip("/"), api_key if isinstance(api_key, str) and api_key.strip() else None, timeout_seconds
+    normalized_base = api_base.rstrip("/")
+    if normalized_base.rsplit("/", 1)[-1].lower() != "v1":
+        normalized_base = f"{normalized_base}/v1"
+    return normalized_base, api_key if isinstance(api_key, str) and api_key.strip() else None, timeout_seconds
 
 
 def _join_url(api_base: str, path: str) -> str:

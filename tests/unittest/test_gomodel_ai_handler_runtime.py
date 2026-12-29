@@ -428,8 +428,57 @@ async def test_missing_endpoint_fails_before_client_creation(fake_settings, monk
     assert client.chat.completions.calls == []
 
 
-def test_message_logging_uses_gomodel_setting_only(fake_settings):
+def test_message_logging_uses_gomodel_setting_only(fake_settings, monkeypatch):
+    monkeypatch.setattr(gomodel_ai_handler, "global_settings", fake_settings)
     assert gomodel_ai_handler.message_logging_disabled(fake_settings) is True
 
     fake_settings.values["GOMODEL.TURN_OFF_MESSAGE_LOGGING"] = False
+    fake_settings.values["LITELLM.TURN_OFF_MESSAGE_LOGGING"] = False
     assert gomodel_ai_handler.message_logging_disabled(fake_settings) is False
+
+
+def test_legacy_litellm_message_logging_opt_out_is_still_honored(fake_settings):
+    fake_settings.values["LITELLM.TURN_OFF_MESSAGE_LOGGING"] = True
+
+    assert gomodel_ai_handler.message_logging_disabled(fake_settings) is True
+
+
+def test_configured_extra_body_fields_are_forwarded(fake_settings):
+    fake_settings.values["gomodel.extra_body"] = {"service_tier": "priority"}
+    handler = gomodel_ai_handler.GoModelAIHandler()
+
+    payload = handler._build_payload(
+        "openai/gpt-4o",
+        [{"role": "user", "content": "user"}],
+        0.2,
+        request_extra_body={"reasoning_effort": "high"},
+    )
+
+    assert payload["extra_body"] == {
+        "reasoning_effort": "high",
+        "repetition_penalty": 0.3,
+        "service_tier": "priority",
+    }
+
+
+def test_azure_deployment_id_is_routed_through_gomodel(fake_settings):
+    fake_settings.values["openai.deployment_id"] = "deployment-42"
+    fake_settings.values["openai.api_type"] = "azure"
+    handler = gomodel_ai_handler.GoModelAIHandler()
+
+    assert handler._gateway_model("openai/gpt-4o") == "azure/deployment-42"
+
+
+def test_claude_prompt_cache_uses_native_message_blocks(fake_settings):
+    fake_settings.values["gomodel.cache_control_injection_points"] = [
+        {"location": "message", "role": "system"}
+    ]
+    handler = gomodel_ai_handler.GoModelAIHandler()
+    messages = handler.build_request_messages("anthropic/claude-sonnet-5", "system", "user")
+
+    assert handler.prompt_cache_active("anthropic/claude-sonnet-5") is True
+    handler._apply_prompt_cache_control(messages, "anthropic/claude-sonnet-5")
+
+    assert messages[0]["content"] == [
+        {"type": "text", "text": "system", "cache_control": {"type": "ephemeral"}}
+    ]

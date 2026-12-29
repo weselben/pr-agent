@@ -9,6 +9,21 @@ from pr_agent.algo.run_details import get_run_details, init_run_details, record_
 from pr_agent.commands import pr_help_message
 
 
+def test_go_model_token_routes_normalize_endpoint_version(monkeypatch):
+    settings_object = SimpleNamespace(
+        get=lambda key, default=None: {
+            "GOMODEL.API_BASE": "https://gateway.example",
+            "config.ai_timeout": 7,
+        }.get(key, default)
+    )
+    monkeypatch.setattr(gomodel, "get_settings", lambda: settings_object)
+
+    api_base, _api_key, timeout = gomodel._request_route()
+
+    assert api_base == "https://gateway.example/v1"
+    assert timeout == 7
+
+
 def settings(monkeypatch, *, custom_model_max_tokens=-1, max_model_tokens=0):
     values = {
         "GOMODEL.API_BASE": "https://gateway.example/v1/",

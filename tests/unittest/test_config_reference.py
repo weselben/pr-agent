@@ -46,10 +46,6 @@ LONG_DESCRIPTION_ALLOWLIST = {
     ("gerrit", "command_timeout_seconds"),
     ("jira", "jira_requirements_field"),
     ("jira", "project_keys"),
-    ("litellm", "custom_llm_provider"),
-    ("litellm", "force_streaming_custom_llm_provider"),
-    ("litellm", "base_models"),
-    ("litellm", "cache_control_injection_points"),
     ("openrouter", "reasoning_effort"),
     ("openrouter", "reasoning_max_tokens"),
     ("otel", "otlp_timeout"),
@@ -75,7 +71,7 @@ def _documented_keys(text: str) -> Counter:
 
 def test_config_reference_covers_every_active_key():
     keys = _toml_keys(CONFIG_TOML.read_text(encoding="utf-8"))
-    assert sum(keys.values()) == 307
+    assert sum(keys.values()) == 299
 
     assert {
         "model",
@@ -88,7 +84,7 @@ def test_config_reference_covers_every_active_key():
         "telegram_chat_id",
         "teams_webhook_url",
     } <= set(keys)
-    assert {"force_streaming_custom_llm_provider", "cache_control_injection_points"} <= set(keys)
+    assert {"force_streaming", "cache_control_injection_points"} <= set(keys)
 
 
 def test_config_reference_page_lists_every_active_key():

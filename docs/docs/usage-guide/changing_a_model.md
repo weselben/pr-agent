@@ -34,12 +34,19 @@ fallback attempts can increase latency and token cost.
 To see which of these models actually handled a given PR, enable `config.output_run_details` (see [Additional configurations](./additional_configurations.md#showing-the-agent-run-details)).
 To send small pull requests to a cheaper model, see [Routing small pull requests to a cheaper model](#routing-small-pull-requests-to-a-cheaper-model).
 
-PR-Agent supports LiteLLM's native model providers and third-party endpoints that implement
-the OpenAI-compatible or Anthropic-compatible API. These compatible endpoints need no
-provider-specific integration in PR-Agent: configure the endpoint and credentials under the
-matching LiteLLM provider, and use that provider's model prefix.
+:::note[GoModel gateway prerequisite]
+PR-Agent dispatches every model request through the GoModel gateway. Set `gomodel.api_base`
+(in `configuration.toml`, `.secrets.toml`, or the `GOMODEL_API_BASE` environment variable)
+before any model request can succeed; there is no direct-to-provider fallback. The gateway owns
+provider credentials, request translation, token metadata, request logs, and retry ownership, so
+provider credentials configured in PR-Agent's own settings are not sent to the provider by
+PR-Agent itself.
+:::
 
-For OpenAI-compatible endpoints, use the `openai/` prefix and set the endpoint URL and key:
+PR-Agent supports any model reachable through the configured GoModel gateway, including
+OpenAI-compatible and Anthropic-compatible endpoints the gateway routes to. Model IDs follow the
+gateway's naming, for example `openai/<provider-model-id>` for OpenAI-compatible endpoints and
+`anthropic/<provider-model-id>` for Anthropic-compatible endpoints:
 
 ```toml
 [config]
@@ -47,43 +54,35 @@ model = "openai/<provider-model-id>"
 fallback_models = []
 custom_model_max_tokens = 32000 # set this when the model is not in PR-Agent's token-limit table
 
-[openai] # in .secrets.toml
-api_base = "https://api.example.com/v1"
-key = "..."
+[gomodel] # gateway endpoint and credentials, in .secrets.toml
+api_base = "https://gateway.example.com"
+api_key = "..."
 ```
 
-For Anthropic-compatible endpoints, use the `anthropic/` prefix and the `[anthropic]`
-settings instead:
-
-```toml
-[config]
-model = "anthropic/<provider-model-id>"
-fallback_models = []
-custom_model_max_tokens = 32000 # set this when the model is not in PR-Agent's token-limit table
-
-[anthropic] # in .secrets.toml
-key = "..."
-```
-
-The endpoint must support the corresponding API protocol and request features PR-Agent uses.
-The model ID, API base URL, required version/path, and supported parameters are provider-specific;
-check that provider's API documentation. For OpenAI-compatible endpoints, the settings can also
-be supplied as `OPENAI__API_BASE` and `OPENAI__KEY`. For Anthropic-compatible endpoints, set
-`ANTHROPIC_API_BASE` (or `ANTHROPIC_BASE_URL`) for the endpoint and `ANTHROPIC__KEY` for
-authentication.
+The gateway endpoint must support the API protocol and request features PR-Agent uses, and the
+gateway account must have access to the routed provider. Provider-specific endpoint URLs and keys
+configured under `[openai]` or `[anthropic]` in PR-Agent settings are not used by the default
+handler; configure them in the gateway's own provider configuration instead.
 If no reliable model limit can be resolved, set `config.custom_model_max_tokens` to
 the endpoint's supported input limit. Official OpenRouter routes can also use
 [model context discovery](#openrouter-model-context-discovery).
 
 :::note[Model-specific environment variables]
-See [litellm documentation](https://litellm.vercel.app/docs/proxy/quick_start#supported-llms) for the environment variables needed per model, as they may vary and change over time. Our documentation per-model may not always be up-to-date with the latest changes.
-Failing to set the needed keys of a specific model will usually result in litellm not identifying the model type, and failing to utilize it.
+Provider environment variables (for example `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`) must be
+present in the gateway's own environment or provider configuration. PR-Agent does not forward
+them to the provider, so failing to configure them in the gateway results in the provider
+rejecting the request.
 :::
 
 :::warning[Credential isolation boundary]
-PR-Agent captures request settings and supported provider environment values per handler. Deployment-owned LiteLLM secret managers are outside this request-isolation boundary; their credentials are not snapshotted by PR-Agent. Keep process environment variables and LiteLLM globals stable while requests run. The handler does not isolate arbitrary changes made by embedding applications during a request. Use separate processes when workloads require different deployment-owned credential sources or mutable global authentication and routing state.
+PR-Agent captures request settings per handler, and the gateway owns provider credentials.
+Deployment-owned gateway secret managers are outside PR-Agent's request-isolation boundary; their
+credentials are not snapshotted by PR-Agent. Keep gateway-side environment and routing state
+stable while requests run, and use separate gateway accounts or workspaces when workloads require
+different credential sources.
 
-Process-wide routing fallbacks such as `litellm.api_base`, `litellm.api_version`, `litellm.organization`, `litellm.vertex_project`, and `litellm.vertex_location` can be rejected even when unchanged. Use the corresponding PR-Agent settings (`OPENAI.API_BASE`, `OPENAI.API_VERSION`, `OPENAI.ORG`, `VERTEXAI.VERTEX_PROJECT`, and `VERTEXAI.VERTEX_LOCATION`) or supported provider environment variables, and clear the corresponding LiteLLM globals even when they match the intended routing. Use `LITELLM.EXTRA_HEADERS` instead of `litellm.headers`.
+Routing and authentication are configured in the gateway, not in process-wide PR-Agent globals.
+Use `gomodel.api_base` for the endpoint and `gomodel.extra_headers` for request headers.
 :::
 
 ### OpenAI Flex Processing
@@ -91,7 +90,7 @@ Process-wide routing fallbacks such as `litellm.api_base`, `litellm.api_version`
 To reduce costs for non-urgent/background tasks, enable Flex Processing:
 
 ```toml
-[litellm]
+[gomodel]
 extra_body='{"service_tier": "flex"}'
 ```
 
@@ -104,7 +103,7 @@ For OpenAI-compatible endpoints that accept `chat_template_kwargs`, such as a
 pass a JSON object through the existing global option:
 
 ```toml
-[litellm]
+[gomodel]
 extra_body='{"chat_template_kwargs": {"enable_thinking": false}}'
 ```
 
@@ -117,7 +116,7 @@ can be included in the same JSON object.
 An endpoint that accepts `thinking_token_budget`, such as vLLM, can limit the reasoning tokens of a model:
 
 ```toml
-[litellm]
+[gomodel]
 extra_body='{"thinking_token_budget": 4000}'
 ```
 
@@ -154,24 +153,24 @@ tenant_id = ""  # Your Azure AD tenant ID
 api_base = ""  # Your Azure OpenAI service base URL (e.g., https://openai.xyz.com/)
 ```
 
-The request-local Azure OIDC bridge captures `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_AUTHORITY_HOST`, `AZURE_SCOPE`, and competing `AZURE_CLIENT_SECRET` / `AZURE_USERNAME` / `AZURE_PASSWORD` settings when the handler is initialized. It preserves native authentication precedence while binding companion credentials and their cache identity to the captured authority; an absent authority uses the Azure public-cloud default, while an empty authority is rejected for companion credentials. LiteLLM's native assertion and secret-selector resolvers still control updates and source selection; their underlying deployment-owned credential chains are not request-isolated. Keep those sources scoped to the intended workload identity, or use separate processes for distinct identities.
+The request-local Azure OIDC bridge captures `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_AUTHORITY_HOST`, `AZURE_SCOPE`, and competing `AZURE_CLIENT_SECRET` / `AZURE_USERNAME` / `AZURE_PASSWORD` settings when the handler is initialized. It preserves native authentication precedence while binding companion credentials and their cache identity to the captured authority; an absent authority uses the Azure public-cloud default, while an empty authority is rejected for companion credentials. The gateway routes Azure requests with its own credential handling; PR-Agent's request-local capture covers only the companion credentials listed above. Keep those sources scoped to the intended workload identity, or use separate gateway identities for distinct workloads.
 
-For native Azure SDK routes other than Cloudflare gateways, ordinary AD tokens use the same captured companion settings and SDK client-cache isolation. Azure Responses routes also bind ordinary AD companion selection to the captured settings. Complete companion credentials can also be selected without an initial AD token, including on native Azure AI raw HTTP routes. Captured companion providers retain callable token refresh and native authentication precedence. If SDK initialization or Responses token resolution reaches LiteLLM's implicit credential discovery with `enable_azure_ad_token_refresh=True`, the request is rejected: that fallback re-reads process-wide identity settings. Configure complete client-secret or username/password companion credentials instead. Managed identity, certificate, and default credential-chain discovery through this fallback are intentionally unsupported; an already cached, isolated SDK client can still be reused without entering discovery.
+For Azure routes the gateway applies the captured companion settings consistently across chat and responses paths. Configure complete client-secret or username/password companion credentials; managed identity, certificate, and default credential-chain discovery are not request-isolated and are intentionally unsupported through the companion bridge.
 
-Passing custom headers to the underlying LLM Model API can be done by setting extra_headers parameter to litellm.
+Passing custom headers to the underlying LLM Model API can be done through `gomodel.extra_headers`.
 
 ```toml
-[litellm]
+[gomodel]
 extra_headers='{"projectId": "<authorized projectId >"}' #The value of this setting should be a JSON string representing the desired headers, a ValueError is thrown otherwise.
 ```
 
 This enables users to pass authorization tokens or API keys, when routing requests through an API management gateway.
 
-Requests that would otherwise inherit non-empty process-wide `litellm.headers` are rejected, even for non-authentication headers; configure headers through `LITELLM.EXTRA_HEADERS` instead.
+Requests route through the configured gateway, so provider headers are configured with `gomodel.extra_headers` (or the `GOMODEL.EXTRA_HEADERS` environment value) rather than process-wide handler globals.
 
 ### Ollama
 
-You can run models locally through either [VLLM](https://docs.litellm.ai/docs/providers/vllm) or [Ollama](https://docs.litellm.ai/docs/providers/ollama)
+You can run models locally through either [VLLM](https://docs.vllm.ai/en/latest/) or [Ollama](https://docs.ollama.com/)
 
 E.g. to use a new model locally via Ollama, set in `.secrets.toml` or in a configuration file:
 
@@ -192,7 +191,7 @@ Ollama's context window may be too small for PR-Agent prompts and pull-request d
 
 Verify the effective context with `ollama ps` and set `custom_model_max_tokens` no higher than that context or the model's supported limit.
 
-Qwen3.8 enables thinking by default. The example explicitly registers the tagged model for `reasoning_effort` forwarding even when LiteLLM lacks matching metadata; `"none"` maps to Ollama's [`think: false`](https://docs.ollama.com/capabilities/thinking). If you enable thinking, allow additional time and output-token headroom.
+Qwen3.8 enables thinking by default. The example explicitly registers the tagged model for `reasoning_effort` forwarding when the gateway has no matching metadata; `"none"` maps to Ollama's [`think: false`](https://docs.ollama.com/capabilities/thinking). If you enable thinking, allow additional time and output-token headroom.
 
 :::note[Evaluating local and hosted models]
 PR-Agent can use many AI models, but complex code analysis requires reliable instruction following,
@@ -240,7 +239,7 @@ To use Llama 3 with Replicate, for example, set:
 [config] # in configuration.toml
 model = "replicate/meta/meta-llama-3-8b-instruct"
 fallback_models=[]
-custom_model_max_tokens=8000 # Set an explicit limit because the locked LiteLLM version has no metadata for this model.
+custom_model_max_tokens=8000 # Set an explicit limit when the gateway has no metadata for this model.
 [replicate] # in .secrets.toml
 key = "..."
 ```
@@ -275,7 +274,7 @@ fallback_models = []
 key = "..." # your SambaNova api key
 ```
 
-Replace `<model-id>` with an available chat model ID from the [SambaCloud model catalog](https://docs.sambanova.ai/docs/en/models/sambacloud-models), keeping the `sambanova/` prefix. If neither PR-Agent nor LiteLLM can resolve the model's input-token limit, set `config.custom_model_max_tokens` to its verified positive input-token limit. The empty fallback list disables fallback models; if you configure any, use models available through their respective providers and configure the required credentials and endpoints. You can obtain a SambaNova key from [here](https://cloud.sambanova.ai/apis).
+Replace `<model-id>` with an available chat model ID from the [SambaCloud model catalog](https://docs.sambanova.ai/docs/en/models/sambacloud-models), keeping the `sambanova/` prefix. If the gateway cannot resolve the model's input-token limit, set `config.custom_model_max_tokens` to its verified positive input-token limit. The empty fallback list disables fallback models; if you configure any, use models available through their respective providers and configure the required credentials and endpoints. You can obtain a SambaNova key from [here](https://cloud.sambanova.ai/apis).
 
 ### xAI
 
@@ -357,7 +356,7 @@ And also set the api key in the .secrets.toml file:
 KEY = "..."
 ```
 
-See [litellm](https://docs.litellm.ai/docs/providers/anthropic#usage) documentation for more information about the environment variables required for Anthropic.
+See the [Anthropic API documentation](https://docs.anthropic.com/) for the environment variables required for Anthropic, and configure them in the gateway's own environment.
 
 ### Amazon Bedrock
 
@@ -423,7 +422,7 @@ Set `AWS_USE_IMDS=true` in the environment. PR-Agent will resolve credentials vi
 
 Credential discovery runs during handler initialization. Before each eligible SigV4 request, refresh through the
 same boto3 credentials object runs in a background thread. Non-AWS and bearer-authenticated requests do not trigger
-this refresh. PR-Agent passes a request-local snapshot to LiteLLM without writing credentials into the process
+this refresh. PR-Agent captures the request-local snapshot without writing credentials into the process-wide gateway state
 environment. Constructor discovery and credential-file fingerprinting remain synchronous.
 
 AWS calls using this provider chain remain serialized within a handler, including any static-credential retry.
@@ -434,20 +433,20 @@ the SDK lock after repeated cancellations can delay unrelated executor work and 
 worker quota or additional SDK timeout is introduced.
 
 The same opt-in is required for other boto3 provider-chain sources, including `AWS_PROFILE` and shared credentials
-files. LiteLLM-specific `AWS_PROFILE_NAME` and `AWS_ROLE_NAME` selectors are not supported because they can override
+files. Deployment-wide `AWS_PROFILE_NAME` and `AWS_ROLE_NAME` selectors are not supported because they can override
 request-local credentials; unset them and use `AWS_USE_IMDS=true` instead.
 
-When upgrading from implicit LiteLLM credential-chain discovery, set `AWS_USE_IMDS=true` explicitly. Without this
+When upgrading from implicit credential-chain discovery, set `AWS_USE_IMDS=true` explicitly. Without this
 opt-in, PR-Agent only uses complete static credentials from settings or environment credentials captured when the
-handler is initialized; it does not ask LiteLLM to discover a role or profile at request time.
+handler is initialized; it does not discover a role or profile at request time.
 
-For classic Bedrock, a supported model ARN supplies the request region ahead of environment/settings regions, including during static-credential retries. Converse also uses a captured `litellm.model_id` ARN, or a region/model path when `model_id` is absent; Invoke does not derive its region from the separate `model_id`. Otherwise, without `AWS_USE_IMDS=true`, set `aws.AWS_REGION_NAME`, `AWS_REGION_NAME`, `AWS_REGION`, or `AWS_DEFAULT_REGION`. Complete environment credentials alone do not enable region discovery from boto3 profiles or LiteLLM's default region. Static credentials in `[aws]` still require `AWS_REGION_NAME`.
+For classic Bedrock, a supported model ARN supplies the request region ahead of environment/settings regions, including during static-credential retries. Converse also uses a captured application inference profile ARN from the gateway's provider routing, or a region/model path when no profile is mapped; Invoke does not derive its region from the separate `model_id`. Otherwise, without `AWS_USE_IMDS=true`, set `aws.AWS_REGION_NAME`, `AWS_REGION_NAME`, `AWS_REGION`, or `AWS_DEFAULT_REGION`. Complete environment credentials alone do not enable region discovery from boto3 profiles or a default region. Static credentials in `[aws]` still require `AWS_REGION_NAME`.
 
 For Bedrock Mantle without IMDS or complete static credentials, the region comes from `BEDROCK_MANTLE_REGION`, `AWS_REGION_NAME`, `aws.AWS_REGION_NAME`, or `AWS_REGION`, then defaults to `us-east-1`; `AWS_DEFAULT_REGION` alone does not change that default. A `BEDROCK_MANTLE_API_BASE` on the standard host `https://bedrock-mantle.<region>.api.aws` supplies the region and overrides these sources; a custom endpoint host does not. Complete static credentials and opted-in boto3 discovery retain the AWS region policy described above.
 
-Without `AWS_USE_IMDS=true`, environment authentication follows LiteLLM's `AWS_SESSION_TOKEN` selection. The legacy `AWS_SECURITY_TOKEN` alias is recognized only by the opted-in boto3 chain, which prefers it over `AWS_SESSION_TOKEN` when both are nonempty.
+Without `AWS_USE_IMDS=true`, environment authentication follows the `AWS_SESSION_TOKEN` selection. The legacy `AWS_SECURITY_TOKEN` alias is recognized only by the opted-in boto3 chain, which prefers it over `AWS_SESSION_TOKEN` when both are nonempty.
 
-Bedrock bearer tokens must come from handler-captured credentials rather than process-wide LiteLLM fallback, and `AWS_BEARER_TOKEN_BEDROCK` must be unset for `sagemaker_chat` and `sagemaker_nova` routes.
+Bedrock bearer tokens must come from captured credentials rather than process-wide fallback, and `AWS_BEARER_TOKEN_BEDROCK` must be unset for `sagemaker_chat` and `sagemaker_nova` routes.
 
 When resolving credentials through profiles with `AWS_USE_IMDS=true`, PR-Agent does not execute
 `credential_process` in the selected profile or its `source_profile` chain. If such a process is configured,
@@ -507,21 +506,16 @@ fallback_models=[]
 AWS_ACCESS_KEY_ID="..."
 AWS_SECRET_ACCESS_KEY="..."
 AWS_REGION_NAME="..."
-
-[litellm]
-model_id = "your-application-inference-profile-arn"
 ```
 
-The `litellm.model_id` parameter applies only to classic `bedrock/` calls made through the `bedrock-runtime` APIs. It does not apply to `bedrock_mantle/`; for cost allocation with the Mantle Chat Completions and Responses APIs, use [Amazon Bedrock Projects](https://docs.aws.amazon.com/bedrock/latest/userguide/cost-mgmt-projects.html).
+Route classic `bedrock/` calls to an application inference profile by mapping the model to the
+profile ARN in the GoModel gateway's provider configuration. Profile-based routing applies only
+to classic `bedrock/` calls made through the `bedrock-runtime` APIs; for cost allocation with the
+Mantle Chat Completions and Responses APIs, use [Amazon Bedrock Projects](https://docs.aws.amazon.com/bedrock/latest/userguide/cost-mgmt-projects.html).
 
 The profile is sent only with requests for the model set in `config.model`. Models in `config.fallback_models` do not use it, so a fallback is never routed to the primary model's inference profile.
 
-To give a fallback its own application inference profile, list it in `litellm.model_ids`, keyed by the exact model name. An entry in `model_ids` takes priority for that model; `model_id` still applies to `config.model` when it has no entry. A model that is in neither gets no profile.
-
-```toml
-[litellm]
-model_ids = {"bedrock/us.anthropic.claude-sonnet-4-6" = "your-primary-profile-arn", "bedrock/qwen.qwen3-235b-a22b-2507-v1:0" = "your-fallback-profile-arn"}
-```
+To give a fallback its own application inference profile, map it by exact model name in the gateway's provider configuration, with the primary model's profile still applying to `config.model` when it has no explicit entry. A model that has no mapping gets no profile.
 
 ##### Prompt caching and run cost with an ARN
 
@@ -532,20 +526,15 @@ inference profile ARN needs extra configuration:
   `claude_extended_thinking_models_override` for extended thinking) so PR-Agent treats it as
   Claude and forwards `cache_control_injection_points`. See [Claude 5 thinking with an
   application inference profile ARN](#claude-5-thinking-with-an-application-inference-profile-arn).
-- Map the ARN to a LiteLLM-priced model id in `[litellm] base_models`, so run cost is estimated
-  instead of reported as unavailable:
-
-```toml
-[litellm.base_models]
-"bedrock/converse/arn:aws:bedrock:eu-central-1:<account-id>:application-inference-profile/<profile-id>" = "bedrock/anthropic.claude-sonnet-4-5-20250929-v1:0"
-```
+- Map the ARN to a priced model id in the gateway's pricing metadata, so run cost is estimated
+  instead of reported as unavailable.
 
 #### Claude 5 thinking with an application inference profile ARN
 
 Claude Sonnet 5 on Bedrock is invoked through an inference profile rather than a direct
 foundation-model id. When that profile is an application inference profile, its ARN is an
 opaque value that carries no model name. Add that ARN to
-`claude_adaptive_thinking_models_override` so PR-Agent and LiteLLM both treat it as an
+`claude_adaptive_thinking_models_override` so PR-Agent and the gateway both treat it as an
 adaptive-thinking model:
 
 Use the ARN as the model id and repeat that exact value in the override:
@@ -560,7 +549,7 @@ claude_adaptive_thinking_models_override = [
 ```
 
 The override is additive, so named Claude models in the same fallback chain continue to use
-built-in detection. PR-Agent also registers each override with LiteLLM, preventing LiteLLM from
+built-in detection. PR-Agent also registers each override with the gateway, preventing stale metadata from
 converting the adaptive payload to the legacy `budget_tokens` shape that Bedrock rejects.
 
 ARNs only need the override when the suffix is opaque. An ARN that embeds the model family,
@@ -578,18 +567,7 @@ AWS_BEDROCK_RUNTIME_ENDPOINT="https://bedrock-runtime.us-east-1.amazonaws.com"
 
 #### Guardrails
 
-To apply an [Amazon Bedrock Guardrail](https://docs.aws.amazon.com/bedrock/latest/userguide/guardrails-use-converse-api.html) to every request, use a `bedrock/converse/` model and set:
-
-```toml
-[bedrock]
-guardrail_identifier = "your-guardrail-id"
-guardrail_version = "1"
-guardrail_trace = "disabled" # or "enabled" / "enabled_full"
-```
-
-or the equivalent environment variables `BEDROCK__GUARDRAIL_IDENTIFIER` and `BEDROCK__GUARDRAIL_VERSION`. The `[bedrock]` section is host-only and cannot be overridden from a repository's `.pr_agent.toml`. When a guardrail is configured, every Bedrock model (including fallback models) must use the explicit `bedrock/converse/` prefix; other Bedrock routes (`bedrock/invoke/`, unprefixed `bedrock/<model>`, `bedrock_mantle/`) fail instead of running without the guardrail. A fallback model on a non-Bedrock provider runs without the guardrail.
-
-See [litellm](https://docs.litellm.ai/docs/providers/bedrock#usage) documentation for more information about the environment variables required for Amazon Bedrock.
+See the [Amazon Bedrock documentation](https://docs.aws.amazon.com/bedrock/) for the environment variables required for Amazon Bedrock, and configure them in the gateway's own environment.
 
 ### DeepSeek
 
@@ -612,7 +590,7 @@ key = "..."
 
 ### CompactifAI
 
-To use [CompactifAI](https://docs.compactif.ai/), select a model with LiteLLM's
+To use [CompactifAI](https://docs.compactif.ai/), select a model with the gateway's
 `compactifai/` prefix, for example:
 
 ```toml
@@ -626,7 +604,7 @@ additional_reasoning_effort_models = ["compactifai/glm-5-3", "compactifai/glm-5-
 Set `config.custom_model_max_tokens` to a positive limit for PR-Agent's
 context-window budgeting, within the verified limits of your CompactifAI
 deployment. This is required until the selected model's input limit is available
-in PR-Agent's registry or the installed LiteLLM metadata.
+in PR-Agent's registry or the gateway's model metadata.
 CompactifAI's public model pages do not currently specify those limits.
 
 PR-Agent also caps the effective budget with `config.max_model_tokens`. To use a
@@ -645,15 +623,15 @@ Provide your API key in `.secrets.toml`:
 key = "..."
 ```
 
-Alternatively, set `COMPACTIFAI__KEY` or LiteLLM's native `COMPACTIFAI_API_KEY`
+Alternatively, set `COMPACTIFAI__KEY` in PR-Agent or `COMPACTIFAI_API_KEY` in the gateway's environment
 environment variable. The configured key takes precedence over the native
-environment variable. LiteLLM uses `https://api.compactif.ai/v1` automatically;
+environment variable. The gateway routes CompactifAI requests to `https://api.compactif.ai/v1` automatically;
 no OpenAI API key or endpoint override is required.
 
 Other [available models](https://docs.compactif.ai/models/) include
 `compactifai/quasar-438b`. When selecting it, include that model ID in
 `config.additional_reasoning_effort_models` as well. The explicit list enables
-reasoning when the installed LiteLLM metadata does not yet recognize these models.
+reasoning when the gateway's metadata does not yet recognize these models.
 Use `"high"`, which is supported by GLM-5.2, GLM-5.3 and Quasar-438B; PR-Agent's
 default `"medium"` is not a supported effort for these models. See the
 [GLM-5.3](https://docs.compactif.ai/models/glm_5_3/),
@@ -747,11 +725,11 @@ To use models from an [OpenCode Go](https://opencode.ai/docs/console/go/) subscr
 model = "opencode_go/deepseek-v4.1-flash"
 fallback_models=[]
 
-[litellm] # in configuration.toml
+[gomodel] # in configuration.toml
 add_session_id_to_requests = true
 ```
 
-OpenCode Go rejects requests without an `x-opencode-session` header (`MissingSessionID`). `add_session_id_to_requests` sends one per PR, see [Grouping requests by PR in LiteLLM](./additional_configurations.md#grouping-requests-by-pr-in-litellm). To use a fixed session instead, set `extra_headers='{"x-opencode-session": "<session id>"}'` in the `[litellm]` section.
+OpenCode Go rejects requests without an `x-opencode-session` header (`MissingSessionID`). `add_session_id_to_requests` sends one per PR, see [Grouping requests by PR](./additional_configurations.md#grouping-requests-by-pr). To use a fixed session instead, set `extra_headers='{"x-opencode-session": "<session id>"}'` in the `[gomodel]` section.
 
 and fill up your key
 
@@ -763,7 +741,7 @@ key = "..."
 You can also set the `OPENCODE_API_KEY` (or `OPENCODE_GO_API_KEY`) environment variable instead.
 
 :::note[Reasoning models can stall on OpenCode Go]
-On large PRs, `deepseek-v4.1-flash` and `deepseek-v4-pro` have been seen streaming reasoning for over 10 minutes without returning an answer, so the request ends in `litellm.Timeout`. Using a different model such as `opencode_go/glm-5.3-flash`, or setting `reasoning_effort = "none"` in the `[config]` section, avoids it.
+On large PRs, `deepseek-v4.1-flash` and `deepseek-v4-pro` have been seen streaming reasoning for over 10 minutes without returning an answer, so the request ends in a gateway timeout. Using a different model such as `opencode_go/glm-5.3-flash`, or setting `reasoning_effort = "none"` in the `[config]` section, avoids it.
 :::
 
 ### DeepInfra
@@ -821,9 +799,9 @@ api_key = "..." # your Databricks personal access token (PAT)
 api_base = "https://adb-xxxx.azuredatabricks.net/serving-endpoints" # your workspace serving-endpoints URL
 ```
 
-Replace `<endpoint-name>` with the name of an available chat model serving endpoint in your workspace. For Databricks-hosted models, consult the model catalog for your cloud ([Azure](https://learn.microsoft.com/en-us/azure/databricks/machine-learning/foundation-model-apis/supported-models), [AWS](https://docs.databricks.com/aws/en/machine-learning/foundation-model-apis/supported-models), or [Google Cloud](https://docs.databricks.com/gcp/en/machine-learning/foundation-model-apis/supported-models)) and confirm that the model can be queried through a serving endpoint in your workspace. If neither PR-Agent nor LiteLLM can resolve the endpoint's input-token limit, set `config.custom_model_max_tokens` to its verified positive input-token limit. See LiteLLM's [Databricks provider docs](https://docs.litellm.ai/docs/providers/databricks) for details.
+Replace `<endpoint-name>` with the name of an available chat model serving endpoint in your workspace. For Databricks-hosted models, consult the model catalog for your cloud ([Azure](https://learn.microsoft.com/en-us/azure/databricks/machine-learning/foundation-model-apis/supported-models), [AWS](https://docs.databricks.com/aws/en/machine-learning/foundation-model-apis/supported-models), or [Google Cloud](https://docs.databricks.com/gcp/en/machine-learning/foundation-model-apis/supported-models)) and confirm that the model can be queried through a serving endpoint in your workspace. If the gateway cannot resolve the endpoint's input-token limit, set `config.custom_model_max_tokens` to its verified positive input-token limit. See the [Databricks serving endpoint documentation](https://docs.databricks.com/aws/en/machine-learning/foundation-model-apis/supported-models) for details.
 
-The configured PAT and endpoint are captured per handler. When both `DATABRICKS_CLIENT_ID` and `DATABRICKS_CLIENT_SECRET` are set, LiteLLM performs an OAuth M2M exchange even if a PAT is supplied. An exchange failure can abort the request; after a successful exchange, the supplied PAT replaces the OAuth token in the final Authorization header. Without OAuth M2M credentials or a PAT, optional Databricks SDK authentication remains available. These deployment-owned credentials and profile selection are not request-isolated. Do not change those sources between tenants in a shared process; use request-specific PATs with OAuth M2M credentials unset, or separate processes for distinct workload identities.
+The configured PAT and endpoint are captured per handler. When both `DATABRICKS_CLIENT_ID` and `DATABRICKS_CLIENT_SECRET` are set, the gateway performs an OAuth M2M exchange even if a PAT is supplied. An exchange failure can abort the request; after a successful exchange, the supplied PAT replaces the OAuth token in the final Authorization header. Without OAuth M2M credentials or a PAT, optional Databricks SDK authentication remains available. These deployment-owned credentials and profile selection are not request-isolated. Do not change those sources between tenants in a shared process; use request-specific PATs with OAuth M2M credentials unset, or separate processes for distinct workload identities.
 
 ### Openrouter
 
@@ -858,7 +836,7 @@ for the [Auto](https://openrouter.ai/docs/guides/routing/routers/auto-router),
 
 #### OpenRouter model context discovery
 
-The built-in LiteLLM handler can fill context-window metadata gaps on its captured
+The handler can fill context-window metadata gaps on its captured
 official OpenRouter global route. Existing built-in, custom, alias and SDK limits
 take precedence; positive SDK limits are not corrected. Gateways, unproven routes
 and custom handler subclasses keep their existing behavior.
@@ -868,9 +846,9 @@ GET to OpenRouter's [public single-model endpoint](https://openrouter.ai/docs/ap
 It sends no inference keys or custom headers, follows no redirects, and is limited
 to five seconds and one MiB. Completed lookups are reused within a command, not across commands.
 
-**How to opt out:** `LITELLM_OFFLINE_MODE=true` disables this public lookup.
+**How to opt out:** Gateway-side offline configuration disables this public lookup.
 A verified positive `config.custom_model_max_tokens` avoids metadata lookup.
-`LITELLM_LOCAL_MODEL_COST_MAP` selects LiteLLM's cost-map source; it does not disable public discovery.
+The gateway's cost-map source configuration does not disable public discovery.
 `config.max_model_tokens` caps a resolved window but cannot supply a missing one.
 `/help` ignores this cap when fitting documentation.
 
@@ -884,7 +862,7 @@ models; without a working fallback, the command fails.
 `context_length` is the total window, not an independent input ceiling or a backend
 guarantee. Output headroom is reserved separately.
 
-With `custom_llm_provider = "openrouter"` in `[litellm]`, native-looking IDs such as
+With OpenRouter-routed model IDs through the gateway, native-looking IDs such as
 `openai/...` may need OpenRouter metadata or a verified custom limit rather than
 native-provider SDK fallback. Offline mode does not restore that fallback.
 
@@ -894,7 +872,7 @@ The standalone `get_max_tokens(model)` does not use the handler cache.
 
 #### Openrouter provider routing, reasoning and output cap
 
-For `openrouter/...` models you can optionally restrict which upstream providers Openrouter uses, control reasoning, and cap the completion length. All keys live in the `[openrouter]` section of `configuration.toml`. Reasoning-capable models are those litellm's bundled reasoning metadata flags over the model id and its provider-prefixed/`xai/`-forms (plus `gemini/`/`vertex_ai/` for documented Gemini 4 `openrouter/google/...` models), the maintained Grok registry, or `config.additional_reasoning_effort_models`; they inherit `config.reasoning_effort` unless an Openrouter-specific effort or token budget is set.
+For `openrouter/...` models you can optionally restrict which upstream providers Openrouter uses, control reasoning, and cap the completion length. All keys live in the `[openrouter]` section of `configuration.toml`. Reasoning-capable models are those the gateway's reasoning metadata flags over the model id and its provider-prefixed/`xai/`-forms (plus `gemini/`/`vertex_ai/` for documented Gemini 4 `openrouter/google/...` models), the maintained Grok registry, or `config.additional_reasoning_effort_models`; they inherit `config.reasoning_effort` unless an Openrouter-specific effort or token budget is set.
 
 ```toml
 [openrouter]
@@ -907,11 +885,11 @@ For `openrouter/...` models you can optionally restrict which upstream providers
 # max_tokens = 16000                   # hard cap on completion tokens for the request
 ```
 
-`provider_only` and `reasoning_effort = "none"` are useful to pin a specific provider and to bound the cost of reasoning models. Because Openrouter treats effort and token budgets as mutually exclusive, an explicit Openrouter-specific `"none"` keeps reasoning disabled when the model supports disabling it. Grok 4.5/4.6, Gemini 3.7/3.8 Flash, Gemini 4 Argon/Hydrogen, and the GPT-6 models whose pages omit `"none"` (GPT-6 Astra and GPT-6.1 Sol) clamp it to `"low"` before precedence is applied, so a positive budget wins for those models. For Gemini 3.7/3.8 Flash and Gemini 4 Argon, `"xhigh"` and `"max"` are clamped to `"high"`, and for Gemini 4 Hydrogen `"max"` is clamped to `"xhigh"`; explicit Openrouter `"minimal"` remains unchanged for Gemini. Otherwise a positive `reasoning_max_tokens` value takes precedence over the global effort and other Openrouter-specific values. Invalid Openrouter-specific effort values are warned about and treated as unset, so registered reasoning models fall back to `config.reasoning_effort`. After model-specific clamps, Openrouter normalizes any remaining `"max"` to `"xhigh"` in this path for LiteLLM/OpenRouter compatibility. Supported effort values vary by model. For models not covered by these clamps, do not assume `"none"` disables reasoning; check the selected model and provider's support. For Anthropic models using a reasoning budget, set the effective output `max_tokens` higher than `reasoning_max_tokens` so the final answer has output headroom. See the Openrouter [provider routing](https://openrouter.ai/docs/guides/routing/provider-selection) and [reasoning tokens](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens) docs.
+`provider_only` and `reasoning_effort = "none"` are useful to pin a specific provider and to bound the cost of reasoning models. Because Openrouter treats effort and token budgets as mutually exclusive, an explicit Openrouter-specific `"none"` keeps reasoning disabled when the model supports disabling it. Grok 4.5/4.6, Gemini 3.7/3.8 Flash, Gemini 4 Argon/Hydrogen, and the GPT-6 models whose pages omit `"none"` (GPT-6 Astra and GPT-6.1 Sol) clamp it to `"low"` before precedence is applied, so a positive budget wins for those models. For Gemini 3.7/3.8 Flash and Gemini 4 Argon, `"xhigh"` and `"max"` are clamped to `"high"`, and for Gemini 4 Hydrogen `"max"` is clamped to `"xhigh"`; explicit Openrouter `"minimal"` remains unchanged for Gemini. Otherwise a positive `reasoning_max_tokens` value takes precedence over the global effort and other Openrouter-specific values. Invalid Openrouter-specific effort values are warned about and treated as unset, so registered reasoning models fall back to `config.reasoning_effort`. After model-specific clamps, Openrouter normalizes any remaining `"max"` to `"xhigh"` in this path for gateway compatibility. Supported effort values vary by model. For models not covered by these clamps, do not assume `"none"` disables reasoning; check the selected model and provider's support. For Anthropic models using a reasoning budget, set the effective output `max_tokens` higher than `reasoning_max_tokens` so the final answer has output headroom. See the Openrouter [provider routing](https://openrouter.ai/docs/guides/routing/provider-selection) and [reasoning tokens](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens) docs.
 
 ### GitHub Copilot
 
-Models under an active GitHub Copilot subscription are available through litellm's `github_copilot` provider, which authenticates as your GitHub identity rather than with a dedicated API key:
+Models under an active GitHub Copilot subscription are available through the gateway's `github_copilot` provider, which authenticates as your GitHub identity rather than with a dedicated API key:
 
 ```toml
 [config]
@@ -919,15 +897,13 @@ model = "github_copilot/<model-id>"
 fallback_models = []
 ```
 
-Replace `<model-id>` with a model ID supported by the [LiteLLM GitHub Copilot provider](https://docs.litellm.ai/docs/providers/github_copilot) and available for your [Copilot plan and model policies](https://docs.github.com/en/copilot/reference/ai-models/supported-models). Optionally list other available `github_copilot/` model IDs in `fallback_models`.
+Replace `<model-id>` with a model ID supported by your gateway's GitHub Copilot provider and available for your [Copilot plan and model policies](https://docs.github.com/en/copilot/reference/ai-models/supported-models). Optionally list other available `github_copilot/` model IDs in `fallback_models`.
 
-The GitHub identity behind the model needs an active Copilot subscription. LiteLLM resolves token budgets for models with known metadata automatically, so `custom_model_max_tokens` is not required for those models. PR-Agent still caps the effective window at `config.max_model_tokens`; raise that setting only if it is below the selected model's supported input limit.
+The GitHub identity behind the model needs an active Copilot subscription. The gateway resolves token budgets for models with known metadata automatically, so `custom_model_max_tokens` is not required for those models. PR-Agent still caps the effective window at `config.max_model_tokens`; raise that setting only if it is below the selected model's supported input limit.
 
-Authentication uses the [GitHub Copilot provider](https://docs.litellm.ai/docs/providers/github_copilot) flow:
+Authentication uses the gateway's GitHub Copilot provider flow:
 
-1. litellm first looks for a pre-seeded GitHub access token in `access-token` under `GITHUB_COPILOT_TOKEN_DIR` (default `~/.config/litellm/github_copilot`; the filename is overridable with `GITHUB_COPILOT_ACCESS_TOKEN_FILE`). In a CI runner, write that token before the job runs - for example, mount a secret into the directory or point the variable at a mounted secret directory - and the flow never becomes interactive.
-2. Only when the file is missing or empty does litellm fall back to the interactive device-code flow (`POST https://github.com/login/device/code`, up to three attempts), which does not suit unattended runners.
-3. The Copilot API key (`api-key.json` in the same directory) is refreshed automatically against `https://api.github.com/copilot_internal/v2/token`, using the pre-seeded access token.
+The gateway's provider reads a pre-seeded GitHub access token (with `GITHUB_COPILOT_TOKEN_DIR` and `GITHUB_COPILOT_ACCESS_TOKEN_FILE` controlling its location) and refreshes the Copilot API key against `https://api.github.com/copilot_internal/v2/token`. Seed that token in the gateway's environment before the job runs; an interactive device-code fallback does not suit unattended runners.
 
 Whether Copilot's terms permit this programmatic use is a question for GitHub rather than a guarantee this project can make, so confirm before relying on the route.
 
@@ -950,7 +926,7 @@ If the relevant model doesn't appear [here](https://github.com/the-pr-agent/pr-a
    custom_model_max_tokens = 32000 # example; use the model or endpoint's supported input-token limit
    ```
 
-3. Go to [litellm documentation](https://litellm.vercel.app/docs/proxy/quick_start#supported-llms), find the model you want to use, and set the relevant environment variables.
+3. Configure the model's provider credentials and routing in the GoModel gateway, including any provider-specific environment variables it needs.
 
 4. Most reasoning models do not support chat-style inputs (`system` and `user` messages) or temperature settings.
    To bypass chat templates and temperature controls, set `config.custom_reasoning_model = true` in your configuration file.
@@ -987,7 +963,7 @@ force_streaming = false
 turn_off_message_logging = false # PR-Agent application logs; GoModel gateway logs have their own policy
 ```
 
-When moving an existing configuration, rename the gateway-facing LiteLLM options as follows:
+When moving an existing configuration, rename the old LiteLLM options to their GoModel keys as follows:
 
 | Existing key | GoModel key |
 | --- | --- |
@@ -1010,9 +986,9 @@ retry policy is configured at the gateway; GoModel does not accept a per-request
 reasoning_effort = "medium" # "none", "minimal", "low", "medium", "high", "xhigh", "max"
 ```
 
-With the OpenAI models that support reasoning effort (eg: gpt-6-luna), you can specify its reasoning effort via `config` section. The default value is `medium`. You can change it to any supported value based on your usage. Available values depend on the model and provider. Where litellm marks minimal unsupported for a GPT-5 model, PR-Agent sends low instead. For native OpenAI GPT-6 requests, PR-Agent maps `minimal` to `low` for all supported GPT-6 models. It also maps `none` to `low` for GPT-6.1 Sol; GPT-6 Luna and GPT-6.1 Terra accept `none`.
+With the OpenAI models that support reasoning effort (eg: gpt-6-luna), you can specify its reasoning effort via `config` section. The default value is `medium`. You can change it to any supported value based on your usage. Available values depend on the model and provider. Where the gateway marks minimal unsupported for a GPT-5 model, PR-Agent sends low instead. For native OpenAI GPT-6 requests, PR-Agent maps `minimal` to `low` for all supported GPT-6 models. It also maps `none` to `low` for GPT-6.1 Sol; GPT-6 Luna and GPT-6.1 Terra accept `none`.
 
-For a model served through an OpenAI-compatible endpoint that litellm does not recognize as reasoning-capable, add its ID to `config.additional_reasoning_effort_models`. For known models support is decided by litellm's bundled reasoning metadata plus the maintained Grok registry (Grok ids resolve through their `xai/` prefix) with Claude models left out of the metadata path (their reasoning comes from the dedicated extended/adaptive thinking settings; an explicit entry in the list above still applies to them). Config IDs match exactly or through any provider prefix (e.g. `"deepseek-v4-flash-0731"` matches `"openai/deepseek-v4-flash-0731"`). When LiteLLM does not recognize the model, PR-Agent sets `allowed_openai_params = ["reasoning_effort"]` so the parameter reaches the endpoint. Note the default `"medium"` may be rejected by providers that accept a different subset (e.g. `"none"/"low"/"high"/"max"`); adding a custom model ID surfaces that provider-side error instead of silently dropping the setting.
+For a model served through an OpenAI-compatible endpoint that the gateway does not recognize as reasoning-capable, add its ID to `config.additional_reasoning_effort_models`. For known models support is decided by the gateway's reasoning metadata plus the maintained Grok registry (Grok ids resolve through their `xai/` prefix) with Claude models left out of the metadata path (their reasoning comes from the dedicated extended/adaptive thinking settings; an explicit entry in the list above still applies to them). Config IDs match exactly or through any provider prefix (e.g. `"deepseek-v4-flash-0731"` matches `"openai/deepseek-v4-flash-0731"`). When the gateway does not recognize the model, PR-Agent sets `allowed_openai_params = ["reasoning_effort"]` so the parameter reaches the endpoint. Note the default `"medium"` may be rejected by providers that accept a different subset (e.g. `"none"/"low"/"high"/"max"`); adding a custom model ID surfaces that provider-side error instead of silently dropping the setting.
 
 For GPT-6 Sol, Luna, or GPT-6.1 Sol hosted outside OpenAI, Azure, or OpenRouter under the same
 model ID, add the ID to this list to explicitly enable `reasoning_effort`.
@@ -1045,7 +1021,7 @@ function calling with reasoning; Chat Completions function calling is limited to
 Unrecognized OpenRouter `_thinking` variants, such as `_thinking:batch` or `_thinking:free`,
 keep their literal IDs without native GPT-6 temperature or effort normalization.
 Add the full ID to `config.additional_reasoning_effort_models` to explicitly enable reasoning.
-For unregistered literal IDs, prompt budgeting requires usable LiteLLM metadata or
+For unregistered literal IDs, prompt budgeting requires usable gateway metadata or
 `config.custom_model_max_tokens`.
 For bare Sol-tier GPT-6 IDs on non-native custom providers, a positive `config.custom_model_max_tokens`
 takes precedence over the native registry value.
@@ -1077,7 +1053,7 @@ as supported without tool calling, so unlike GPT-6 Sol and Luna this model has n
 Completions tool-calling path at any effort.
 
 [GPT-6.1 Terra](https://developers.openai.com/api/docs/models/gpt-6.1-terra) uses `model = "gpt-6.1-terra"` and shares Sol's native token limits.
-For custom gateways (including Ollama), set `config.custom_model_max_tokens` to the actual deployment limit unless LiteLLM has exact-model metadata; custom OpenRouter and Azure-compatible gateways require an explicit limit.
+For custom gateways (including Ollama), set `config.custom_model_max_tokens` to the actual deployment limit unless the gateway has exact-model metadata; custom OpenRouter and Azure-compatible gateways require an explicit limit.
 
 To use [GPT-6 Astra](https://developers.openai.com/api/docs/models/gpt-6-astra):
 
@@ -1101,7 +1077,7 @@ reasoning_effort = "medium" # "low", "medium", "high", "xhigh", "max"
 
 GPT-6.3 Astra is handled like GPT-6 Astra: no temperature, and `none` or `minimal` reasoning effort becomes `low`.
 Its 1,050,000-token context window and 922,000-token input ceiling remain subject to `config.max_model_tokens`.
-LiteLLM's bundled model map does not list it yet, so PR-Agent routes the bare id to OpenAI, sends `xhigh` through `extra_body`, and cannot price its calls; the run details report the cost as unavailable.
+The gateway's model map does not list it yet, so PR-Agent routes the bare id to OpenAI, sends `xhigh` through `extra_body`, and cannot price its calls; the run details report the cost as unavailable.
 
 ### Anthropic models
 
@@ -1153,7 +1129,7 @@ By default PR-Agent does not send an output token limit on model calls, so the
 provider's own default applies. On some providers that default is low — for example, AWS Bedrock
 (Converse API) can cap Claude reasoning models at 4096 output tokens, and since reasoning tokens
 count against that budget, the visible answer can come back empty or truncated. Set
-`config.max_output_tokens` to a positive value (e.g. `16000`) to send it to LiteLLM as
+`config.max_output_tokens` to a positive value (e.g. `16000`) to send it to the model as
 `max_completion_tokens` for native OpenAI/Azure GPT-6 models and recognized Astra IDs,
 including bare Astra IDs on custom providers. OpenRouter Astra uses this parameter only
 without a routing suffix or with `:nitro`/`:floor`. Other routes use `max_tokens`, and

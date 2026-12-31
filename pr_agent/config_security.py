@@ -20,14 +20,12 @@
 # prompts. Keep the whole section host-only so repository settings and comment arguments cannot
 # supply executable template expressions.
 #
-# bedrock: guardrail settings are host-only so a repository cannot disable or swap the guardrail.
 # custom_labels and config.enable_custom_labels are host-only because every configured custom label
 # is treated as PR-Agent-owned and may be removed when it is absent from the generated label set.
 REPO_OVERRIDABLE_KEYS_BY_HOST_SECTION = {
     "skills": frozenset({"enabled", "max_skills_tokens"}),
     "push_outputs": frozenset(),
     "prompt_fragments": frozenset(),
-    "bedrock": frozenset(),
     "custom_labels": frozenset(),
 }
 
@@ -77,10 +75,6 @@ REPO_HOST_ONLY_KEYS_BY_SECTION = {
     # External ticket lookups must stay within the scope chosen by the token operator.
     "asana": frozenset({"project_gids"}),
     "linear": frozenset({"team_keys"}),
-    # extra_headers is attached to every model request, so on a shared gateway that routes or
-    # authenticates by header the reviewed repository must not choose the headers the operator sends.
-    # suppress_debug_info sets a LiteLLM process global, so one repository must not change it for the others.
-    "litellm": frozenset({"extra_headers", "suppress_debug_info"}),
     "moonshot": frozenset({"api_base"}),
     "ollama": frozenset({"api_base"}),
     "openai": frozenset({"api_base", "api_type", "api_version"}),
@@ -227,7 +221,6 @@ CLI_HOST_ONLY_KEYS_BY_SECTION = {
     "github_action_config": frozenset({"fail_on_command_errors"}),
     "gomodel": frozenset({"add_session_id_to_requests", "force_streaming", "turn_off_message_logging"}),
     "ignore": frozenset({"regex"}),
-    "litellm": frozenset({"add_session_id_to_requests", "turn_off_message_logging"}),
     "openrouter": frozenset({"reasoning_effort", "reasoning_max_tokens"}),
     # Host-only in repository settings too (see REPO_HOST_ONLY_KEYS_BY_SECTION); the CLI sets them directly.
     "plain_diff": frozenset({"content", "json_output_path", "output_path"}),

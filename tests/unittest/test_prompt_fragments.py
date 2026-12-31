@@ -5,7 +5,7 @@ import pytest
 from jinja2 import Environment, meta, nodes
 from jinja2.exceptions import SecurityError
 
-from pr_agent.algo.prompt_fragments import render_diff_hunk_format, render_skills_prefix
+from pr_agent.algo.prompt_fragments import render_diff_hunk_format
 from pr_agent.commands import pr_add_docs, pr_reviewer
 from pr_agent.config_loader import get_settings
 from tests.unittest._settings_helpers import restore_settings, snapshot_settings
@@ -197,11 +197,10 @@ def test_review_commands_open_with_the_shared_skills_prefix(prompt_name):
     rendered_prelude = Environment(autoescape=True).from_string(
         _skills_prelude(prompt_name)
     ).render(skills_context="sample skill")
-    assert rendered_prelude == render_skills_prefix(skills_context="sample skill")
-
-
-def test_render_skills_prefix_empty_without_context():
-    assert render_skills_prefix(skills_context="") == ""
+    expected_prefix = Environment(autoescape=True).from_string(fragment).render(
+        skills_context="sample skill"
+    )
+    assert rendered_prelude == expected_prefix
 
 
 @pytest.mark.parametrize("prompt_name", _SKILLS_PREFIX_TEMPLATES)

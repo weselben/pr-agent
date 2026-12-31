@@ -54,7 +54,7 @@ class LangChainOpenAIHandler(BaseAiHandler):
         return get_settings().get("OPENAI.DEPLOYMENT_ID", None)
 
     def get_model_token_limits(self, model: str, *, ignore_max_model_tokens: bool = False) -> tuple[int, int | None]:
-        """Use this client's route, not LiteLLM's independent provider setting."""
+        """Use this client's route and settings, not a separate provider registry."""
         provider = "azure" if self.azure else "openai"
         api_base = get_settings().get("OPENAI.API_BASE", None)
         if self.azure and not api_base:

@@ -4,7 +4,7 @@ Drives an HTTP POST through the whole server (Starlette + DefaultRequestHandler 
 executor + RawContextMiddleware + route_and_run_result + real PRReviewer with publish_output
 forced False -> A2A 1.0 response). Tier 0b: load-bearing interop proof.
 
-Only the LLM is stubbed (LiteLLMAIHandler.chat_completion -> canned review YAML);
+Only the LLM is stubbed (GoModelAIHandler.chat_completion -> canned review YAML);
 everything above it runs real and unmocked.
 
 1.0 WIRE CONTRACT:
@@ -461,14 +461,11 @@ class TestA2ARoundTripStubbedLLM:
     @pytest.mark.asyncio
     async def test_warmup_health_and_card(self, monkeypatch):
         """Warm-up: /health and the agent card respond over the same transport."""
-        import litellm
+        from unittest.mock import AsyncMock
 
-        # health_check() issues a direct, non-retry litellm.acompletion probe (NOT
-        # LiteLLMAIHandler.chat_completion), so stub acompletion here to keep /health
-        # healthy offline — no LLM/network in CI.
-        async def fake_acompletion(**kwargs):
-            return {"choices": [{"message": {"content": "ping"}}]}
-        monkeypatch.setattr(litellm, "acompletion", fake_acompletion)
+        from pr_agent.algo.ai_handlers.gomodel_ai_handler import GoModelAIHandler
+
+        monkeypatch.setattr(GoModelAIHandler, "probe_completion", AsyncMock(return_value=None))
 
         from pr_agent.mosaico.server import build_app
         app = build_app()

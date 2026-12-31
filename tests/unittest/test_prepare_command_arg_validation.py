@@ -68,7 +68,7 @@ def test_quoted_values_keep_their_boundaries():
 # that merely mentions a forbidden key was dropped along with the genuinely forbidden ones.
 INSTRUCTIONS_MENTIONING_A_FORBIDDEN_KEY = [
     "Flag any hardcoded openai.key in the diff",
-    "Verify the litellm.base_url override",
+    "Verify the gomodel.api_base override",
     "Explain the .system prompt handling",
     "Check every config.url is not hardcoded",
     "Reject a hardcoded config.secret_provider value",

@@ -85,7 +85,7 @@ def _gpt6_budget_model(
 ) -> tuple[str, bool]:
     """Resolve a GPT-6 budget alias and identify its native provider route."""
     if custom_llm_provider is None:
-        custom_llm_provider = getattr(getattr(settings, "litellm", None), "custom_llm_provider", "")
+        custom_llm_provider = getattr(getattr(settings, "gomodel", None), "custom_llm_provider", "")
     custom_llm_provider = str(custom_llm_provider or "").strip().lower()
     openrouter_route = custom_llm_provider == "openrouter" or (
         not custom_llm_provider and model.startswith("openrouter/")
@@ -154,7 +154,7 @@ def get_max_input_tokens(
 
 
 def _resolve_max_tokens(model, ignore_max_model_tokens=False, *, custom_llm_provider: str | None = None,
-                        model_info_lookup=None, route_api_base: str | None = None,
+                        route_api_base: str | None = None,
                         native_route_override: bool | None = None) -> int | None:
     """
     Get the maximum number of tokens allowed for a model.
@@ -164,8 +164,7 @@ def _resolve_max_tokens(model, ignore_max_model_tokens=False, *, custom_llm_prov
     (3) else if 'config.custom_model_max_tokens' is set to a positive value, use it.
     (4) Resolve a supported GPT-5.x/GPT-6 alias to its registered base-model value.
     (5) For GoModel, use context-window metadata warmed by prepare_model_token_limits.
-    (6) else, query LiteLLM for provider-qualified and bare alias bases before the original model.
-    (7) else, return None so callers can prepare a provider-specific context window.
+    (6) else, return None so callers must supply a verified model-specific limit.
 
     For all cases, we further limit the number of tokens to 'config.max_model_tokens' if it is set.
     The clamp keeps the smaller of that value and the model's own limit, so a model with a larger
@@ -192,7 +191,7 @@ def _resolve_max_tokens(model, ignore_max_model_tokens=False, *, custom_llm_prov
         model, settings, custom_llm_provider, route_api_base=route_api_base,
         native_route_override=native_route_override,
     )
-    # Use custom or LiteLLM metadata limits for non-native Terra routes.
+    # Use custom or GoModel metadata limits for non-native Terra routes.
     use_registered_context = native_gpt6_route or model_base != "gpt-6.1-terra"
     # Resolve supported aliases while preserving custom limits on non-native routes.
     if (
@@ -201,34 +200,8 @@ def _resolve_max_tokens(model, ignore_max_model_tokens=False, *, custom_llm_prov
     ):
         model = model_base
     # Normalize GPT-5.x _thinking aliases before token-limit lookup to match
-    # LiteLLMAIHandler request normalization.
+    # GoModel request normalization.
     model_for_max_tokens = model
-    litellm_lookup_models = (model,)
-    verify_gateway_alias = False
-    if model_base == "gpt-6.1-terra" and not native_gpt6_route:
-        # Never infer a gateway's context limit from native Terra metadata.
-        provider = str((
-            getattr(getattr(settings, "litellm", None), "custom_llm_provider", "")
-            if custom_llm_provider is None else custom_llm_provider
-        ) or "").strip().lower()
-        if provider in ("openrouter", "azure", "azure_ai") or (
-            provider in ("", "openai", "aiohttp_openai")
-            and model.startswith(("openrouter/", "azure/", "azure_ai/"))
-        ):
-            # Native router/Azure model records cannot establish a custom endpoint's limit.
-            litellm_lookup_models = ()
-        elif provider and provider not in ("openai", "aiohttp_openai"):
-            # Custom deployments must use exact provider-qualified metadata.
-            qualified_alias = model if model.startswith(f"{provider}/") else f"{provider}/{model}"
-            verify_gateway_alias = True
-            litellm_lookup_models = (qualified_alias,)
-        else:
-            # Only use metadata specific to the gateway deployment; native Terra
-            # and its normal OpenAI-qualified identity do not establish a gateway limit.
-            verify_gateway_alias = True
-            litellm_lookup_models = (
-                (model,) if model != model_base and model != f"openai/{model_base}" else ()
-            )
     if isinstance(model, str):
         tmp = model
         while tmp.startswith(("openai/", "azure/")):
@@ -236,16 +209,10 @@ def _resolve_max_tokens(model, ignore_max_model_tokens=False, *, custom_llm_prov
         if tmp.startswith("gpt-5") and "_thinking" in tmp:
             model_for_max_tokens = tmp.replace("_thinking", "")
             settings_get = getattr(settings, "get", None)
-            azure_mode = callable(settings_get) and (
+            callable(settings_get) and (
                 settings_get("OPENAI.API_TYPE", None) == "azure"
                 or bool(settings_get("AZURE_AD.CLIENT_ID", None))
             )
-            if azure_mode or model.startswith("azure/"):
-                provider_prefix = "azure/"
-            else:
-                provider_prefix = "openai/"
-            provider_model = provider_prefix + model_for_max_tokens
-            litellm_lookup_models = tuple(dict.fromkeys((provider_model, model_for_max_tokens, model)))
     if model in GPT6_MAX_INPUT_TOKENS and not native_gpt6_route and custom_max_tokens > 0:
         max_tokens_model = custom_max_tokens
     elif model in MAX_TOKENS and use_registered_context:
@@ -255,30 +222,8 @@ def _resolve_max_tokens(model, ignore_max_model_tokens=False, *, custom_llm_prov
     elif model_for_max_tokens in MAX_TOKENS and use_registered_context:
         max_tokens_model = MAX_TOKENS[model_for_max_tokens]
     else:
-        # Fallback: ask LiteLLM for the model's metadata before giving up.
+        # Without GoModel metadata or a registered limit, do not guess a context window.
         max_tokens_model = 0
-        if model_info_lookup is None:
-            import litellm
-            model_info_lookup = litellm.get_model_info
-        if verify_gateway_alias:
-            import litellm
-            litellm_lookup_models = tuple(
-                m for m in litellm_lookup_models
-                if _model_info_input_limit(litellm.model_cost.get(m)) is not None
-            )
-        # Try provider-qualified and bare bases before the raw alias.
-        for lookup_model in litellm_lookup_models:
-            try:
-                model_info = model_info_lookup(lookup_model)
-            except Exception:
-                get_logger().debug(f"litellm.get_model_info could not resolve model '{lookup_model}'")
-                model_info = None
-            parsed_max_tokens = _model_info_input_limit(model_info)
-            if parsed_max_tokens is not None:
-                max_tokens_model = parsed_max_tokens
-                get_logger().debug(f"Resolved token limit for '{model}': {max_tokens_model}")
-                break
-
         if max_tokens_model <= 0:
             return None
 
@@ -288,20 +233,10 @@ def _resolve_max_tokens(model, ignore_max_model_tokens=False, *, custom_llm_prov
     return max_tokens_model
 
 
-def _model_info_input_limit(model_info) -> int | None:
-    if not model_info:
-        return None
-    try:
-        value = int(model_info.get("max_input_tokens"))
-    except (AttributeError, TypeError, ValueError, OverflowError):
-        return None
-    return value if value > 0 else None
-
-
 def _raise_unresolved_model_limit(model: str):
     message = (
         f"Unable to resolve a positive input-token limit for model '{model}' from PR-Agent's built-in limits"
-        " or LiteLLM metadata. Set config.custom_model_max_tokens to a verified positive input-token limit."
+        " or GoModel metadata. Set config.custom_model_max_tokens to a verified positive input-token limit."
         " config.max_model_tokens only caps a resolved limit; it cannot supply a missing model limit."
     )
     get_logger().error(message)
@@ -325,7 +260,7 @@ def get_max_tokens(
 async def prepare_model_token_limits(ai_handler, model: str) -> None:
     """Prepare optional model metadata before synchronous prompt budgeting."""
     if gomodel_tokens.is_gomodel_model(model):
-        if _resolve_max_tokens(model, True, model_info_lookup=lambda _: None) is not None:
+        if _resolve_max_tokens(model, True) is not None:
             return
         try:
             metadata = await gomodel_tokens.fetch_model_metadata(model)
@@ -483,6 +418,13 @@ class AttemptTokenBudget:
         else:
             context_window = get_max_tokens(model, ignore_max_model_tokens=ignore_max_model_tokens)
             max_input_tokens = get_max_input_tokens(model)
+        if output_token_reserve is None and gomodel_tokens.is_gomodel_model(model):
+            metadata = gomodel_tokens.get_cached_model_metadata(model)
+            if metadata is not None and metadata.max_output_tokens > 0:
+                def metadata_output_reserve(_model, default_output_tokens):
+                    return max(_positive_int(default_output_tokens) or 0, metadata.max_output_tokens)
+
+                output_token_reserve = metadata_output_reserve
         return cls(
             model=model,
             source_token_handler=token_handler,

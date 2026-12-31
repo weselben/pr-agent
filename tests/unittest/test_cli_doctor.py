@@ -56,6 +56,7 @@ async def test_doctor_checks_go_model_gateway_without_provider_credentials(monke
 
 @pytest.mark.asyncio
 async def test_doctor_missing_gateway_skips_model_probe(monkeypatch, capsys):
+    monkeypatch.delenv("GOMODEL_API_BASE", raising=False)
     settings = FakeSettings()
     monkeypatch.setattr(gomodel_doctor, "get_settings", lambda: settings)
 

@@ -1079,7 +1079,6 @@ def test_json_output_rejects_non_review_commands_before_read(
 
 @pytest.mark.parametrize("input_mode", ["stdin", "file"])
 def test_plain_diff_generate_labels_writes_filtered_json(input_mode, monkeypatch, tmp_path, capsys):
-    monkeypatch.setenv("LITELLM_LOCAL_MODEL_COST_MAP", "True")
     input_args = _valid_input_args(input_mode, monkeypatch, tmp_path)
     monkeypatch.setattr(
         "pr_agent.commands.pr_generate_labels.PRGenerateLabels._get_prediction",

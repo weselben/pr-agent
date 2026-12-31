@@ -40,11 +40,6 @@ dependencies = [
   "GitPython>=3.1.62,<4",
   "starlette>=1.6.0,<2",
   "Jinja2==3.1.6",
-  "litellm==1.110.1",
-  # filelock arrives through litellm and huggingface-hub, whose ranges still allow releases
-  # before 4.2.1. Declare the floor so pip installs get the patched lock as well; it follows
-  # the >=patched,<next-major convention above.
-  "filelock>=4.2.1,<5",
   "loguru==0.8.0",
   "openai>=1.55.3",
   "PyJWT>=2.15.1,<3",
@@ -62,13 +57,8 @@ dependencies = [
   "langfuse==4.18.0",
   "gunicorn==26.2.0",
   "pydantic==2.14.3",
-  # LiteLLM declares pydantic-settings as a base dependency and imports it unconditionally from
-  # litellm/integrations/otel/model/config.py. Keep the exact pin to lock the resolved transitive version.
-  # Recheck LiteLLM's declared constraint on upgrade; the observability guard covers callback imports.
-  "pydantic-settings==2.16.2",
   "html2text==2025.4.15",
-  # pr_agent/telemetry imports these directly; already resolved transitively via
-  # langfuse and litellm, pinned here to lock the version the code is tested against.
+  # pr_agent/telemetry imports these directly, pinned here to lock the version the code is tested against.
   "opentelemetry-api==1.45.2",
   "opentelemetry-sdk==1.45.2",
   "opentelemetry-exporter-otlp-proto-http==1.45.2",

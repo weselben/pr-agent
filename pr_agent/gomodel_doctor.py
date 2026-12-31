@@ -7,6 +7,7 @@ import sys
 from pr_agent.algo.ai_handlers.gomodel_ai_handler import GoModelAIHandler
 from pr_agent.algo.output_sinks import _check_output_sinks
 from pr_agent.config_loader import get_settings
+from pr_agent.git_providers.git_provider import redact_credentials
 from pr_agent.log import get_logger
 
 DOCTOR_COMMANDS = ("doctor",)

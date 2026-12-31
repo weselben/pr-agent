@@ -1,31 +1,11 @@
-import importlib.util
+"""Verify host-controlled tiktoken cache selection without external downloads."""
+
 import os
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-import requests
-import tiktoken.registry
 
 from pr_agent.algo import token_handler
-
-LITELLM_TOKENIZERS = Path(
-    importlib.util.find_spec("litellm").submodule_search_locations[0], "litellm_core_utils", "tokenizers"
-)
-
-
-def _settings():
-    return SimpleNamespace(config=SimpleNamespace(model="primary-model"))
-
-
-@pytest.fixture
-def offline(monkeypatch):
-    """Block tiktoken's own download and drop encodings tiktoken already built in-process."""
-    def no_network(*args, **kwargs):
-        raise AssertionError("tiktoken tried to download")
-
-    monkeypatch.setattr(requests, "get", no_network)
-    monkeypatch.setattr(tiktoken.registry, "ENCODINGS", {})
 
 
 @pytest.fixture
@@ -34,38 +14,43 @@ def clean_cache_env(monkeypatch):
         monkeypatch.delenv(name, raising=False)
 
 
-def test_defaults_to_litellm_bundled_files(clean_cache_env):
-    token_handler._use_bundled_tiktoken_files()
+def test_defaults_do_not_select_a_provider_specific_cache(clean_cache_env):
+    token_handler._use_custom_tiktoken_files()
 
-    assert os.environ["TIKTOKEN_CACHE_DIR"] == str(LITELLM_TOKENIZERS)
+    assert "TIKTOKEN_CACHE_DIR" not in os.environ
+    assert "DATA_GYM_CACHE_DIR" not in os.environ
 
 
 @pytest.mark.parametrize("variable", ["TIKTOKEN_CACHE_DIR", "DATA_GYM_CACHE_DIR"])
 def test_keeps_host_chosen_cache(clean_cache_env, monkeypatch, variable):
     monkeypatch.setenv(variable, "/host/cache")
 
-    token_handler._use_bundled_tiktoken_files()
+    token_handler._use_custom_tiktoken_files()
 
     assert os.environ[variable] == "/host/cache"
     assert variable == "TIKTOKEN_CACHE_DIR" or "TIKTOKEN_CACHE_DIR" not in os.environ
 
 
-def test_honours_litellm_custom_cache_variable(clean_cache_env, monkeypatch):
+def test_honours_custom_cache_variable(clean_cache_env, monkeypatch):
     monkeypatch.setenv("CUSTOM_TIKTOKEN_CACHE_DIR", "/custom/cache")
 
-    token_handler._use_bundled_tiktoken_files()
+    token_handler._use_custom_tiktoken_files()
 
     assert os.environ["TIKTOKEN_CACHE_DIR"] == "/custom/cache"
 
 
-@pytest.mark.parametrize(("model", "encoding"), [
-    ("gpt-4o", "o200k_base"),
-    ("gpt-4", "cl100k_base"),
-    ("claude-sonnet-4", "o200k_base"),
-    ("openai/my-corp-model", "o200k_base"),
-])
-def test_bundled_encoders_load_without_network(monkeypatch, offline, model, encoding):
-    monkeypatch.setenv("TIKTOKEN_CACHE_DIR", str(LITELLM_TOKENIZERS))
-    monkeypatch.setattr(token_handler, "get_settings", lambda use_context=True: _settings())
+def test_encoder_settings_carry_the_configured_model(monkeypatch):
+    monkeypatch.setattr(
+        token_handler,
+        "get_settings",
+        lambda use_context=True: SimpleNamespace(config=SimpleNamespace(model="test-model")),
+    )
+    monkeypatch.setattr(
+        token_handler,
+        "encoding_for_model",
+        lambda model: SimpleNamespace(name=model),
+    )
 
-    assert token_handler.TokenEncoder._create_encoder(model).name == encoding
+    encoder = token_handler.TokenEncoder.get_token_encoder("gpt-4o")
+
+    assert encoder.name == "gpt-4o"

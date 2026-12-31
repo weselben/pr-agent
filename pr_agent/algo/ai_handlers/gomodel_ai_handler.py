@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import json
 import math
@@ -12,11 +13,20 @@ from openai import AsyncOpenAI
 from starlette_context import context
 from tenacity import RetryCallState, retry, retry_if_exception, wait_random_exponential
 
-from pr_agent.algo import STREAMING_REQUIRED_MODELS
+from pr_agent.algo import (
+    CLAUDE_EXTENDED_THINKING_MODELS,
+    GPT6_MODELS,
+    GPT6_MODELS_WITHOUT_NONE_EFFORT,
+    GPT6_OPENROUTER_ROUTING_SUFFIXES,
+    GROK_REASONING_EFFORT_LEVELS,
+    STREAMING_REQUIRED_MODELS,
+)
 from pr_agent.algo.ai_handlers.base_ai_handler import BaseAiHandler
+from pr_agent.algo.gomodel import get_cached_model_metadata
 from pr_agent.algo.instruction_context import append_protected_system_instructions
 from pr_agent.algo.run_details import record_ai_call
 from pr_agent.algo.setting_utils import _as_bool_setting, normalize_setting_list
+from pr_agent.algo.utils import ReasoningEffort
 from pr_agent.config_loader import get_settings, global_settings
 from pr_agent.log import get_logger
 
@@ -34,17 +44,19 @@ _IMAGE_NOT_ALIVE_MESSAGE = (
 )
 
 
-def message_logging_disabled(settings=None) -> bool:
+def _message_logging_disabled(settings=None) -> bool:
     """Whether prompts and responses are omitted from PR-Agent debug logs."""
     active_settings = settings or get_settings()
-    keys = ("GOMODEL.TURN_OFF_MESSAGE_LOGGING", "LITELLM.TURN_OFF_MESSAGE_LOGGING")
+    key = "GOMODEL.TURN_OFF_MESSAGE_LOGGING"
     if context.exists() and context.get("_pr_agent_host_message_logging_disabled", False):
         return True
     return any(
         _as_bool_setting(source.get(key, False), setting_name=key)
         for source in (global_settings, active_settings)
-        for key in keys
     )
+
+
+message_logging_disabled = _message_logging_disabled
 
 
 def _coerce_positive_int(value, default=0):
@@ -62,6 +74,13 @@ def _model_matches_setting(model: str, values) -> bool:
         normalized == str(value).lower() or normalized.endswith(f"/{str(value).lower()}")
         for value in values
     )
+
+
+def _coerce_token_value(value) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        return 0
 
 
 def _normalize_api_base(api_base: str) -> str:
@@ -231,22 +250,401 @@ class GoModelAIHandler(BaseAiHandler):
             return per_attempt
         return self._settings.get("gomodel.deployment_id", None)
 
+    @property
+    def _openrouter_controls(self) -> dict:
+        return {
+            key: self._settings.get(f"openrouter.{key}", default)
+            for key, default in (
+                ("provider_only", []),
+                ("provider_order", []),
+                ("allow_fallbacks", True),
+                ("reasoning_effort", ""),
+                ("reasoning_max_tokens", 0),
+                ("max_tokens", 0),
+            )
+        }
+
+    @property
+    def _claude_thinking_controls(self) -> dict:
+        return {
+            "enable_claude_adaptive_thinking": get_settings().config.get(
+                "enable_claude_adaptive_thinking", False
+            ),
+            "enable_claude_extended_thinking": get_settings().config.get(
+                "enable_claude_extended_thinking", False
+            ),
+            "extended_thinking_budget_tokens": get_settings().config.get(
+                "extended_thinking_budget_tokens", 2048
+            ),
+            "extended_thinking_max_output_tokens": get_settings().config.get(
+                "extended_thinking_max_output_tokens", 4096
+            ),
+        }
+
+    @property
+    def claude_extended_thinking_models(self) -> list[str]:
+        override = self._validated_model_name_list("claude_extended_thinking_models_override")
+        return override or CLAUDE_EXTENDED_THINKING_MODELS
+
+    @property
+    def _default_reasoning_effort(self):
+        return self._settings.config.get("reasoning_effort", None)
+
+    def _model_supports_reasoning(self, model: str) -> bool:
+        """Return whether gateway metadata or an explicit config entry supports reasoning."""
+        if self._grok_reasoning_levels_for(model) is not None:
+            return True
+        metadata = get_cached_model_metadata(model)
+        if metadata is not None and metadata.capabilities.get("reasoning") is True:
+            return True
+        return _model_matches_setting(
+            model,
+            get_settings().config.get("additional_reasoning_effort_models", []),
+        )
+
     def prompt_cache_active(self, model: str, *, prompt_tokens: int | None = None) -> bool:
+        injection_points = self._cache_control_injection_points() or []
         return self._is_claude_model(model) and any(
             isinstance(point, dict)
             and point.get("location") == "message"
             and point.get("role") == "system"
-            for point in self._cache_control_injection_points()
+            for point in injection_points
+        )
+
+    def _is_claude_model(self, model: str) -> bool:
+        return isinstance(model, str) and (
+            "claude" in model.lower()
+            or model.strip() in self._validated_model_name_list("claude_adaptive_thinking_models_override")
+            or model.strip() in self.claude_extended_thinking_models
         )
 
     @staticmethod
-    def _is_claude_model(model: str) -> bool:
-        return isinstance(model, str) and "claude" in model.lower()
+    def _validate_reasoning_effort(configured_effort) -> str:
+        """Normalize a configured reasoning effort, falling back to MEDIUM for an unknown level."""
+        try:
+            ReasoningEffort(configured_effort)
+            return configured_effort
+        except (ValueError, TypeError):
+            reasoning_effort = ReasoningEffort.MEDIUM.value
+            if configured_effort is not None:
+                get_logger().warning(
+                    f"Invalid reasoning_effort '{configured_effort}' in config. "
+                    f"Using default '{reasoning_effort}'. Valid values: {[e.value for e in ReasoningEffort]}"
+                )
+            return reasoning_effort
+
+    _GEMINI_LOW_FLOOR_CEILING = {
+        "gemini-3.7-flash": "high",
+        "gemini-3.8-flash": "high",
+        "gemini-4-argon": "high",
+        "gemini-4-hydrogen": "xhigh",
+    }
+
+    @classmethod
+    def _gemini_reasoning_ceiling_for(cls, model: str) -> str | None:
+        """Return the highest documented thinking level for a low-floor Gemini model."""
+        normalized_model = model.rsplit(":", 1)[0] if model.startswith("openrouter/") else model
+        for gemini_id, ceiling in cls._GEMINI_LOW_FLOOR_CEILING.items():
+            if normalized_model == gemini_id or normalized_model.endswith("/" + gemini_id):
+                return ceiling
+        return None
+
+    @classmethod
+    def _clamp_gemini_reasoning_effort(cls, model: str, reasoning_effort: str) -> str:
+        """Clamp unsupported Gemini reasoning efforts to the model's documented bounds."""
+        ceiling = cls._gemini_reasoning_ceiling_for(model)
+        if ceiling is None:
+            return reasoning_effort
+        if reasoning_effort == "minimal":
+            return "low"
+        if reasoning_effort == "max":
+            return ceiling
+        if reasoning_effort == "xhigh" and ceiling == "high":
+            return "high"
+        return reasoning_effort
+
+    @classmethod
+    def _grok_reasoning_levels_for(cls, model: str) -> set[str] | None:
+        """Return the reasoning-effort levels accepted by a registered Grok model."""
+        normalized_model = model.rsplit(":", 1)[0] if model.startswith("openrouter/") else model
+        return next(
+            (
+                levels
+                for grok_id, levels in GROK_REASONING_EFFORT_LEVELS.items()
+                if normalized_model == grok_id or normalized_model.endswith("/" + grok_id)
+            ),
+            None,
+        )
+
+    @classmethod
+    def _clamp_grok_reasoning_effort(cls, model: str, reasoning_effort: str) -> str:
+        """Clamp a configured reasoning effort to the closest supported Grok level."""
+        grok_levels = cls._grok_reasoning_levels_for(model)
+        if not grok_levels or reasoning_effort in grok_levels:
+            return reasoning_effort
+        try:
+            ReasoningEffort(reasoning_effort)
+        except (ValueError, TypeError):
+            return reasoning_effort
+        if reasoning_effort in ("max", "xhigh"):
+            return "xhigh" if "xhigh" in grok_levels else "high"
+        return "low"
+
+    @classmethod
+    def _gpt6_model_name(cls, model: str) -> str | None:
+        """Return the supported GPT-6 model name for OpenRouter reasoning clamps."""
+        model = model.removeprefix("openrouter/")
+        while model.startswith(("openai/", "azure/", "azure_ai/", "aiohttp_openai/")):
+            model = model.split("/", 1)[1]
+        if model.endswith(GPT6_OPENROUTER_ROUTING_SUFFIXES):
+            model = model.rsplit(":", 1)[0]
+        model = model.removesuffix("_thinking")
+        return model if model in GPT6_MODELS else None
+
+    @classmethod
+    def _clamp_openrouter_reasoning_effort(
+        cls, model: str, reasoning_effort: str, reasoning_max_tokens: int = 0
+    ) -> str:
+        """Apply OpenRouter-side reasoning-effort clamps and return the level requested."""
+        if not reasoning_effort:
+            return reasoning_effort
+
+        gpt6_model = cls._gpt6_model_name(model.removeprefix("openrouter/"))
+        if reasoning_effort == ReasoningEffort.MINIMAL.value and reasoning_max_tokens <= 0:
+            if gpt6_model:
+                get_logger().info(f"{model} does not support reasoning_effort='minimal'; using 'low' instead.")
+                reasoning_effort = ReasoningEffort.LOW.value
+        if reasoning_effort == ReasoningEffort.NONE.value:
+            if gpt6_model in GPT6_MODELS_WITHOUT_NONE_EFFORT:
+                get_logger().info(f"{model} does not support reasoning_effort='none'; using 'low' instead.")
+                reasoning_effort = ReasoningEffort.LOW.value
+
+        clamped_effort = cls._clamp_grok_reasoning_effort(model, reasoning_effort)
+        if clamped_effort != reasoning_effort:
+            get_logger().info(
+                f"Grok model {model} does not support reasoning_effort="
+                f"'{reasoning_effort}'; using '{clamped_effort}' instead."
+            )
+            reasoning_effort = clamped_effort
+
+        gemini_ceiling = cls._gemini_reasoning_ceiling_for(model)
+        if gemini_ceiling is not None:
+            if reasoning_effort == "none":
+                get_logger().info(
+                    f"Gemini model {model} does not support reasoning_effort='none'; using 'low' instead."
+                )
+                reasoning_effort = "low"
+            elif reasoning_effort == "max" or (reasoning_effort == "xhigh" and gemini_ceiling == "high"):
+                get_logger().info(
+                    f"Gemini model {model} does not support reasoning_effort="
+                    f"'{reasoning_effort}'; using '{gemini_ceiling}' instead."
+                )
+                reasoning_effort = gemini_ceiling
+        return reasoning_effort
+
+    def get_output_token_limit(self, model: str) -> int:
+        """Return the output cap that this handler can use for the supplied model."""
+        return self._resolve_output_token_limit(model)
+
+    def _apply_openrouter_request_controls(
+        self, model: str, extra_body: dict, inherited_reasoning_effort: str | None = None
+    ) -> dict:
+        """Apply OpenRouter routing, reasoning, and output controls to a gateway request."""
+        controls = self._openrouter_controls
+        provider_only = normalize_setting_list(controls.get("provider_only", []), split_commas=True)
+        provider_order = normalize_setting_list(controls.get("provider_order", []), split_commas=True)
+        if provider_only:
+            extra_body.setdefault("provider", {})["only"] = provider_only
+        elif provider_order:
+            provider = extra_body.setdefault("provider", {})
+            provider["order"] = provider_order
+            provider["allow_fallbacks"] = _as_bool_setting(
+                controls.get("allow_fallbacks", True),
+                default=True,
+                setting_name="OPENROUTER.ALLOW_FALLBACKS",
+            )
+
+        reasoning = {}
+        effective_reasoning_effort = str(controls.get("reasoning_effort", "") or "").strip().lower()
+        reasoning_max_tokens = _coerce_token_value(controls.get("reasoning_max_tokens", 0))
+        if effective_reasoning_effort:
+            try:
+                ReasoningEffort(effective_reasoning_effort)
+            except (TypeError, ValueError):
+                get_logger().warning(
+                    f"Ignoring invalid openrouter.reasoning_effort '{effective_reasoning_effort}'. "
+                    f"Valid values: {[effort.value for effort in ReasoningEffort]}."
+                )
+                effective_reasoning_effort = ""
+        if not effective_reasoning_effort:
+            if reasoning_max_tokens > 0 and inherited_reasoning_effort:
+                if inherited_reasoning_effort == "none":
+                    get_logger().warning(
+                        f"Ignoring config.reasoning_effort='{inherited_reasoning_effort}' because "
+                        "openrouter.reasoning_max_tokens takes precedence."
+                    )
+                else:
+                    get_logger().info(
+                        "Using openrouter.reasoning_max_tokens over"
+                        f" config.reasoning_effort='{inherited_reasoning_effort}'."
+                    )
+            elif reasoning_max_tokens <= 0:
+                effective_reasoning_effort = inherited_reasoning_effort or ""
+
+        if effective_reasoning_effort and not self._model_supports_reasoning(model):
+            get_logger().info(f"Ignoring reasoning effort for model {model}: gateway metadata does not report it.")
+            effective_reasoning_effort = ""
+
+        if effective_reasoning_effort:
+            effective_reasoning_effort = self._clamp_openrouter_reasoning_effort(
+                model, effective_reasoning_effort, reasoning_max_tokens
+            )
+        if effective_reasoning_effort == "none":
+            if reasoning_max_tokens > 0:
+                get_logger().warning(
+                    "Ignoring openrouter.reasoning_max_tokens because "
+                    "openrouter.reasoning_effort='none' disables reasoning."
+                )
+            reasoning["enabled"] = False
+        elif reasoning_max_tokens > 0:
+            if effective_reasoning_effort:
+                get_logger().warning(
+                    f"Ignoring openrouter.reasoning_effort='{effective_reasoning_effort}' because "
+                    "openrouter.reasoning_max_tokens takes precedence."
+                )
+            reasoning["max_tokens"] = reasoning_max_tokens
+        elif effective_reasoning_effort:
+            reasoning["effort"] = "xhigh" if effective_reasoning_effort == "max" else effective_reasoning_effort
+        if reasoning:
+            get_logger().info(f"Adding OpenRouter reasoning {reasoning} to model {model}.")
+            extra_body["reasoning"] = reasoning
+        return extra_body
+
+    def _claude_thinking_mode(self, model: str) -> str | None:
+        """Return the thinking mode selected by request construction for this model."""
+        adaptive_model = self._model_uses_adaptive_thinking(model)
+        if adaptive_model and self._claude_thinking_controls["enable_claude_adaptive_thinking"]:
+            return "adaptive"
+        normalized_model = model.removeprefix("openrouter/")
+        if (
+            normalized_model in self.claude_extended_thinking_models
+            and self._claude_thinking_controls["enable_claude_extended_thinking"]
+        ):
+            return "unsupported_extended" if adaptive_model else "extended"
+        return None
+
+    def _get_claude_extended_thinking_limits(self) -> tuple[int, int]:
+        """Validate and return the extended-thinking budget and output cap."""
+        budget_tokens = self._claude_thinking_controls["extended_thinking_budget_tokens"]
+        max_output_tokens = self._claude_thinking_controls["extended_thinking_max_output_tokens"]
+        if not isinstance(budget_tokens, int) or budget_tokens <= 0:
+            raise ValueError(f"extended_thinking_budget_tokens must be a positive integer, got {budget_tokens}")
+        if not isinstance(max_output_tokens, int) or max_output_tokens <= 0:
+            raise ValueError(
+                f"extended_thinking_max_output_tokens must be a positive integer, got {max_output_tokens}"
+            )
+        if max_output_tokens < budget_tokens:
+            raise ValueError(
+                f"extended_thinking_max_output_tokens ({max_output_tokens}) must be greater than "
+                f"or equal to extended_thinking_budget_tokens ({budget_tokens})"
+            )
+        return budget_tokens, max_output_tokens
+
+    @staticmethod
+    def _validated_model_name_list(setting_name: str, settings=None) -> list[str]:
+        """Return a stripped config list of model names, or an empty list when malformed."""
+        value = (settings or get_settings()).config.get(setting_name, []) or []
+        if not value:
+            return []
+        if not isinstance(value, list) or not all(isinstance(model, str) and model.strip() for model in value):
+            get_logger().warning(
+                f"Invalid {setting_name} in config; expected a list of model name strings. "
+                "Ignoring it and using the built-in Claude thinking model detection."
+            )
+            return []
+        return [model.strip() for model in value]
+
+    @staticmethod
+    def _is_claude_adaptive_thinking_model(model: str) -> bool:
+        """Return whether a Claude model requires the adaptive thinking API."""
+        normalized_model = model.lower().replace("_", "-").replace(".", "-")
+        return re.search(
+            r"claude-(?:opus-4-(?:7|8)|(?:opus|sonnet|fable)-5|haiku-5-5)(?:[^0-9]|$)",
+            normalized_model,
+        ) is not None
+
+    def _model_uses_adaptive_thinking(self, model: str) -> bool:
+        """Return whether a model should receive the adaptive-thinking payload."""
+        return (
+            isinstance(model, str)
+            and model.strip() in self._validated_model_name_list("claude_adaptive_thinking_models_override")
+        ) or self._is_claude_adaptive_thinking_model(model)
+
+    def _configure_claude_adaptive_thinking(self, model: str, payload: dict) -> dict:
+        """Configure thinking for Claude models that reject token budgets."""
+        extra_body = payload.get("extra_body") or {}
+        extra_body["thinking"] = {"type": "adaptive"}
+        effort = self._default_reasoning_effort
+        if effort in ("low", "medium", "high", "xhigh", "max"):
+            extra_body["output_config"] = {"effort": effort}
+        payload["extra_body"] = extra_body
+        get_logger().info(
+            f"Using adaptive thinking for model {model}"
+            + (f" with output_config effort '{effort}'" if "output_config" in extra_body else "")
+        )
+        payload.pop("temperature", None)
+        return payload
+
+    def _configure_claude_extended_thinking(self, model: str, payload: dict) -> dict:
+        """Configure Claude extended-thinking parameters for the gateway request."""
+        budget_tokens, max_output_tokens = self._get_claude_extended_thinking_limits()
+        extra_body = payload.get("extra_body") or {}
+        extra_body["thinking"] = {"type": "enabled", "budget_tokens": budget_tokens}
+        payload["extra_body"] = extra_body
+        payload["max_tokens"] = max_output_tokens
+        payload["temperature"] = 1
+        get_logger().info(
+            f"Adding max output tokens {max_output_tokens} to model {model}, "
+            f"extended thinking budget tokens: {budget_tokens}"
+        )
+        return payload
+
+    def _resolve_output_token_limit(self, model: str) -> int:
+        """Return the positive output cap selected by request controls."""
+        if self._claude_thinking_mode(model) == "extended":
+            _, output_tokens = self._get_claude_extended_thinking_limits()
+        else:
+            output_tokens = _coerce_positive_int(self._settings.config.get("max_output_tokens", 0), 0)
+            if output_tokens <= 0:
+                metadata = get_cached_model_metadata(model)
+                output_tokens = metadata.max_output_tokens if metadata else 0
+
+        if model.startswith("openrouter/"):
+            openrouter_output_tokens = _coerce_token_value(self._openrouter_controls.get("max_tokens", 0))
+            if openrouter_output_tokens > 0:
+                output_tokens = (
+                    min(output_tokens, openrouter_output_tokens)
+                    if output_tokens > 0
+                    else openrouter_output_tokens
+                )
+        return max(0, output_tokens)
+
+        """Return the output cap that this handler can use for the supplied model."""
+        return self._resolve_output_token_limit(model)
+
+    def get_output_token_reserve(self, model: str, default_output_tokens: int) -> int:
+        """Return output headroom to reserve while fitting a request prompt."""
+        output_tokens = self.get_output_token_limit(model)
+        if output_tokens > 0:
+            return output_tokens
+        try:
+            default_tokens = int(default_output_tokens)
+        except (TypeError, ValueError, OverflowError):
+            return 0
+        return max(default_tokens, 0)
 
     def _cache_control_injection_points(self) -> list[dict]:
-        value = self._settings.get("gomodel.cache_control_injection_points", None)
-        if value in (None, "", []):
-            value = self._settings.get("litellm.cache_control_injection_points", [])
+        value = self._settings.get("gomodel.cache_control_injection_points", [])
         if isinstance(value, str):
             try:
                 value = json.loads(value)
@@ -445,21 +843,25 @@ class GoModelAIHandler(BaseAiHandler):
         request_extra_body=None,
     ) -> dict:
         payload = {"model": model, "messages": messages}
+        custom_reasoning_model = _as_bool_setting(
+            self._settings.config.get("custom_reasoning_model", False),
+            setting_name="CONFIG.CUSTOM_REASONING_MODEL",
+        )
         no_temperature_models = normalize_setting_list(
             self._settings.config.get("no_temperature_models", []), split_commas=True
         )
-        if not _model_matches_setting(model, no_temperature_models):
+        if not custom_reasoning_model and not _model_matches_setting(model, no_temperature_models):
             payload["temperature"] = temperature
-        max_output_tokens = _coerce_positive_int(self._settings.config.get("max_output_tokens", 0), 0)
+        max_output_tokens = self._resolve_output_token_limit(model)
         if max_output_tokens > 0:
             payload["max_tokens"] = max_output_tokens
 
-        reasoning_effort = self._settings.config.get("reasoning_effort", None)
+        reasoning_effort = self._validate_reasoning_effort(
+            self._settings.config.get("reasoning_effort", None)
+        )
         repetition_penalty = self._settings.config.get("repetition_penalty", None)
         extra_body = dict(request_extra_body or {})
         configured_extra_body = self._settings.get("gomodel.extra_body", None)
-        if not configured_extra_body:
-            configured_extra_body = self._settings.get("litellm.extra_body", None)
         if configured_extra_body:
             if isinstance(configured_extra_body, str):
                 try:
@@ -477,8 +879,14 @@ class GoModelAIHandler(BaseAiHandler):
                 names = ", ".join(sorted(collisions))
                 raise ValueError(f"GOMODEL.EXTRA_BODY cannot override existing parameters: {names}")
             extra_body.update(configured_extra_body)
-        if reasoning_effort:
-            extra_body.setdefault("reasoning_effort", str(reasoning_effort))
+        if model.startswith("openrouter/"):
+            extra_body = self._apply_openrouter_request_controls(model, extra_body, reasoning_effort)
+        elif reasoning_effort:
+            if not self._model_supports_reasoning(model):
+                get_logger().info(f"Ignoring reasoning effort for model {model}: gateway metadata does not report it.")
+            else:
+                clamped_reasoning_effort = self._clamp_gemini_reasoning_effort(model, str(reasoning_effort))
+                extra_body.setdefault("reasoning_effort", clamped_reasoning_effort)
         if repetition_penalty is not None:
             extra_body.setdefault("repetition_penalty", repetition_penalty)
         if extra_body:
@@ -498,6 +906,17 @@ class GoModelAIHandler(BaseAiHandler):
             if request_user:
                 payload["user"] = request_user
 
+        thinking_mode = self._claude_thinking_mode(model)
+        if thinking_mode == "adaptive":
+            payload = self._configure_claude_adaptive_thinking(model, payload)
+        elif thinking_mode == "extended":
+            payload = self._configure_claude_extended_thinking(model, payload)
+        elif thinking_mode == "unsupported_extended":
+            get_logger().warning(
+                f"Skipping extended thinking for {model}: adaptive-only models reject "
+                "budget_tokens. Enable config.enable_claude_adaptive_thinking instead."
+            )
+
         if tools is not None:
             payload["tools"] = tools
         if tool_choice is not None:
@@ -516,10 +935,16 @@ class GoModelAIHandler(BaseAiHandler):
         settings = settings or self._settings
         api_base, api_key = _go_model_settings(settings)
         timeout = _coerce_positive_int(settings.config.get("ai_timeout", None), 120)
-        extra_headers = settings.get("gomodel.extra_headers", None) or {}
-        if not isinstance(extra_headers, dict):
-            extra_headers = {}
-        headers = dict(extra_headers)
+        configured_extra_headers = settings.get("gomodel.extra_headers", None)
+        if configured_extra_headers is not None:
+            if isinstance(configured_extra_headers, str):
+                try:
+                    configured_extra_headers = json.loads(configured_extra_headers)
+                except json.JSONDecodeError as error:
+                    raise ValueError("GOMODEL.EXTRA_HEADERS contains invalid JSON") from error
+            if not isinstance(configured_extra_headers, dict):
+                raise ValueError("GOMODEL.EXTRA_HEADERS must be a JSON object")
+        headers = dict(configured_extra_headers or {})
         if _as_bool_setting(
             settings.get("gomodel.add_session_id_to_requests", False),
             setting_name="GOMODEL.ADD_SESSION_ID_TO_REQUESTS",
@@ -533,7 +958,8 @@ class GoModelAIHandler(BaseAiHandler):
             default_headers=headers or None,
         )
 
-    async def _image_url_error(self, img_path: str) -> str | None:
+    @staticmethod
+    async def _image_url_error(img_path: str) -> str | None:
         from pr_agent.algo.url_safety import with_safe_redirects
 
         async def _status(response, _url):
@@ -541,7 +967,10 @@ class GoModelAIHandler(BaseAiHandler):
 
         timeout = aiohttp.ClientTimeout(total=_IMAGE_HEAD_TIMEOUT_SECONDS)
         try:
-            async with aiohttp.ClientSession(timeout=timeout, trust_env=True) as session:
+            async with (
+                asyncio.timeout(_IMAGE_HEAD_TIMEOUT_SECONDS),
+                aiohttp.ClientSession(timeout=timeout, trust_env=True) as session,
+            ):
                 status = await with_safe_redirects(session, img_path, _status, method="HEAD")
         except Exception as error:
             get_logger().error(f"Error fetching image: {img_path}", error)
@@ -567,16 +996,6 @@ class GoModelAIHandler(BaseAiHandler):
     @staticmethod
     def _record_usage(usage, model: str):
         record_ai_call(usage, model=model)
-
-    def prepare_logs(self, response, system: str, user: str, resp: str, finish_reason) -> dict:
-        response_log = response.model_dump() if hasattr(response, "model_dump") else dict(response)
-        response_log.update({
-            "system": system,
-            "user": user,
-            "output": resp,
-            "finish_reason": finish_reason,
-        })
-        return response_log
 
     @retry(
         retry=retry_if_exception(_should_retry_same_model),
@@ -715,6 +1134,11 @@ class GoModelAIHandler(BaseAiHandler):
                             normalized["function"]["arguments"] += arguments
                     if choice.finish_reason:
                         finish_reason = choice.finish_reason
+        except (httpx.ReadError, httpx.TimeoutException) as error:
+                request = httpx.Request("POST", "https://gomodel.invalid/v1/chat/completions")
+                raise openai.APIError(
+                    f"Streaming model response failed: {error}", request=request, body=None
+                ) from error
         finally:
             await self._close_stream(response)
         content = "".join(content_parts)

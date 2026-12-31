@@ -5,8 +5,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from pr_agent.algo.ai_handlers import gomodel_ai_handler
 from pr_agent.algo.ai_handlers.base_ai_handler import BaseAiHandler
-from pr_agent.algo.ai_handlers.litellm_ai_handler import LiteLLMAIHandler
 from pr_agent.algo.chunk_runner import run_chunk_batch
 
 
@@ -96,15 +96,15 @@ async def test_stagger_outer_cancellation_stops_even_if_reporter_fails():
 
 
 def test_prompt_cache_active_requires_points_and_a_claude_model(monkeypatch):
-    handler = LiteLLMAIHandler()
+    handler = gomodel_ai_handler.GoModelAIHandler()
     points = [{"location": "message", "role": "system"}]
     monkeypatch.setattr(
-        LiteLLMAIHandler, "_resolve_cache_control_injection_points", staticmethod(lambda: points)
+        gomodel_ai_handler.GoModelAIHandler, "_cache_control_injection_points", staticmethod(lambda: points)
     )
     assert handler.prompt_cache_active("claude-sonnet-5") is True
     assert handler.prompt_cache_active("gpt-4o") is False
     monkeypatch.setattr(
-        LiteLLMAIHandler, "_resolve_cache_control_injection_points", staticmethod(lambda: None)
+        gomodel_ai_handler.GoModelAIHandler, "_cache_control_injection_points", staticmethod(lambda: None)
     )
     assert handler.prompt_cache_active("claude-sonnet-5") is False
 
@@ -112,56 +112,19 @@ def test_prompt_cache_active_requires_points_and_a_claude_model(monkeypatch):
 def test_prompt_cache_active_requires_a_system_injection_point(monkeypatch):
     # A role: user or index: -1 breakpoint caches through the chunk's own diff, which
     # siblings can never read, so the stagger would only add latency.
-    handler = LiteLLMAIHandler()
+    handler = gomodel_ai_handler.GoModelAIHandler()
     monkeypatch.setattr(
-        LiteLLMAIHandler,
-        "_resolve_cache_control_injection_points",
+        gomodel_ai_handler.GoModelAIHandler,
+        "_cache_control_injection_points",
         staticmethod(lambda: [{"location": "message", "role": "user"}, {"location": "message", "index": -1}]),
     )
     assert handler.prompt_cache_active("claude-sonnet-5", prompt_tokens=5000) is False
     monkeypatch.setattr(
-        LiteLLMAIHandler,
-        "_resolve_cache_control_injection_points",
+        gomodel_ai_handler.GoModelAIHandler,
+        "_cache_control_injection_points",
         staticmethod(lambda: [{"location": "message", "role": "user"}, {"location": "message", "role": "system"}]),
     )
     assert handler.prompt_cache_active("claude-sonnet-5", prompt_tokens=5000) is True
-
-
-def test_prompt_cache_active_rejects_a_prefix_below_the_model_minimum(monkeypatch):
-    # Below prompt_cache_min_tokens Anthropic silently does not cache, so staggering
-    # would only add latency; the predicate must say so (calibrated against the
-    # call-time warning's rule).
-    handler = LiteLLMAIHandler()
-    points = [{"location": "message", "role": "system"}]
-    monkeypatch.setattr(
-        LiteLLMAIHandler, "_resolve_cache_control_injection_points", staticmethod(lambda: points)
-    )
-    monkeypatch.setattr(
-        "pr_agent.algo.ai_handlers.litellm_ai_handler.litellm.get_model_info",
-        lambda model: {"prompt_cache_min_tokens": 1024},
-    )
-    assert handler.prompt_cache_active("claude-sonnet-5", prompt_tokens=500) is False
-    assert handler.prompt_cache_active("claude-sonnet-5", prompt_tokens=5000) is True
-
-
-def test_prompt_cache_active_skips_the_length_check_without_metadata_or_tokens(monkeypatch):
-    handler = LiteLLMAIHandler()
-    points = [{"location": "message", "role": "system"}]
-    monkeypatch.setattr(
-        LiteLLMAIHandler, "_resolve_cache_control_injection_points", staticmethod(lambda: points)
-    )
-
-    def explode(model):
-        raise KeyError(model)
-
-    monkeypatch.setattr("pr_agent.algo.ai_handlers.litellm_ai_handler.litellm.get_model_info", explode)
-    # A metadata gap or a missing token count never blocks the call-time behavior.
-    assert handler.prompt_cache_active("claude-sonnet-5", prompt_tokens=500) is True
-    monkeypatch.setattr(
-        "pr_agent.algo.ai_handlers.litellm_ai_handler.litellm.get_model_info",
-        lambda model: {"prompt_cache_min_tokens": 1024},
-    )
-    assert handler.prompt_cache_active("claude-sonnet-5") is True
 
 
 def test_prompt_cache_active_defaults_to_false_on_a_plain_base_handler():

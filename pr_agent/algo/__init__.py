@@ -254,8 +254,8 @@ GPT6_OPENROUTER_ROUTING_SUFFIXES = (":nitro", ":floor", ":online", ":exacto")
 GPT6_SOL_TIER_MODELS = ('gpt-6-sol', 'gpt-6-luna', 'gpt-6.1-sol')
 # Terra shares provider-bridge routing but not all Sol-tier reasoning rules.
 GPT6_PROVIDER_BRIDGE_MODELS = (*GPT6_SOL_TIER_MODELS, 'gpt-6.1-terra')
-# GPT-6 models missing from LiteLLM's bundled model map. LiteLLM rejects reasoning_effort="xhigh"
-# for an id it does not know, so PR-Agent sends that level through extra_body instead.
+# GPT-6 models absent from GoModel's model metadata. Send reasoning_effort="xhigh" through
+# extra_body instead so a provider that does not recognize the id still receives the level.
 GPT6_XHIGH_EXTRA_BODY_MODELS = (*GPT6_SOL_TIER_MODELS, 'gpt-6.3-astra')
 # GPT-6 models whose reasoning.effort omits "none", per their OpenAI model pages: their levels
 # are low, medium (default), high, xhigh and max, so a configured "none" is clamped to "low".
@@ -270,9 +270,9 @@ GPT6_MAX_INPUT_TOKENS = {
 
 
 # MAX_TOKENS holds only entries that deliberately deviate from (or are absent
-# from) LiteLLM's model registry. Exact LiteLLM duplicates were removed because
-# get_max_tokens() already falls back to litellm.get_model_info() with the same
-# value; generator-expanded Claude families (see _CLAUDE_MODEL_FAMILIES) remain
+# from) GoModel's model metadata. Exact metadata duplicates were removed because
+# get_max_tokens() already resolves gateway metadata with the same value;
+# generator-expanded Claude families (see _CLAUDE_MODEL_FAMILIES) remain
 # because they also drive the extended-thinking registry and their 1M-context
 # handling is a separate, deliberate judgement (issue #3196).
 MAX_TOKENS = {
@@ -281,6 +281,8 @@ MAX_TOKENS = {
     'gpt-3.5-turbo-0125': 16000,
     'gpt-4': 8000,
     'gpt-4-0613': 8000,
+    'gpt-4o': 128000,  # 128K context length, but may be limited by config.max_model_tokens
+    'gpt-4o-mini': 128000,  # 128K context length, but may be limited by config.max_model_tokens
     'gpt-5.2': 400000,  # 400K, but may be limited by config.max_model_tokens
     'gpt-5.2-2025-12-11': 400000,  # 400K, but may be limited by config.max_model_tokens
     'gpt-5.2-codex': 400000,  # 400K, but may be limited by config.max_model_tokens
@@ -307,7 +309,7 @@ MAX_TOKENS = {
     'o1': 204800,  # 200K, but may be limited by config.max_model_tokens
     'o3-mini': 204800,  # 200K, but may be limited by config.max_model_tokens
     'o3-mini-2025-01-31': 204800,  # 200K, but may be limited by config.max_model_tokens
-    'zai/glm-5.2': 1000000,  # 1M per LiteLLM (issue #3196); kept pinned: absent from LiteLLM's bundled cost map
+    'zai/glm-5.2': 1000000,  # 1M for this model (issue #3196); kept pinned: absent from GoModel's model metadata
     'openai/qwq-plus': 131072,  # 131K context length, but may be limited by config.max_model_tokens
     "openrouter/auto": 2000000,  # 2M context length, but may be limited by config.max_model_tokens
     "openrouter/free": 200000,  # 200K context length, but may be limited by config.max_model_tokens
@@ -319,19 +321,19 @@ MAX_TOKENS = {
     'vertex_ai/gemini-3.1-flash': 1048576,
     'vertex_ai/gemini-3.1-pro': 1048576,
     'vertex_ai/gemini-3.5-pro': 1048576,
-    'vertex_ai/gemini-3.8-flash': 1048576,  # kept pinned: absent from LiteLLM's bundled cost map
-    'vertex_ai/gemini-4-argon': 1048576,  # kept pinned: absent from LiteLLM's bundled cost map
-    'vertex_ai/gemini-4-carbon': 1048576,  # kept pinned: absent from LiteLLM's bundled cost map
-    'vertex_ai/gemini-4-hydrogen': 1048576,  # kept pinned: absent from LiteLLM's bundled cost map
-    'vertex_ai/gemini-4-neon': 1048576,  # kept pinned: absent from LiteLLM's bundled cost map
+    'vertex_ai/gemini-3.8-flash': 1048576,  # kept pinned: absent from GoModel's model metadata
+    'vertex_ai/gemini-4-argon': 1048576,  # kept pinned: absent from GoModel's model metadata
+    'vertex_ai/gemini-4-carbon': 1048576,  # kept pinned: absent from GoModel's model metadata
+    'vertex_ai/gemini-4-hydrogen': 1048576,  # kept pinned: absent from GoModel's model metadata
+    'vertex_ai/gemini-4-neon': 1048576,  # kept pinned: absent from GoModel's model metadata
     'gemini/gemini-3.1-flash': 1048576,
     'gemini/gemini-3.1-pro': 1048576,
     'gemini/gemini-3.5-pro': 1048576,
-    'gemini/gemini-3.8-flash': 1048576,  # kept pinned: absent from LiteLLM's bundled cost map
-    'gemini/gemini-4-argon': 1048576,  # kept pinned: absent from LiteLLM's bundled cost map
-    'gemini/gemini-4-carbon': 1048576,  # kept pinned: absent from LiteLLM's bundled cost map
-    'gemini/gemini-4-hydrogen': 1048576,  # kept pinned: absent from LiteLLM's bundled cost map
-    'gemini/gemini-4-neon': 1048576,  # kept pinned: absent from LiteLLM's bundled cost map
+    'gemini/gemini-3.8-flash': 1048576,  # kept pinned: absent from GoModel's model metadata
+    'gemini/gemini-4-argon': 1048576,  # kept pinned: absent from GoModel's model metadata
+    'gemini/gemini-4-carbon': 1048576,  # kept pinned: absent from GoModel's model metadata
+    'gemini/gemini-4-hydrogen': 1048576,  # kept pinned: absent from GoModel's model metadata
+    'gemini/gemini-4-neon': 1048576,  # kept pinned: absent from GoModel's model metadata
     # -- Non-Claude models -------------------------------------------------
     "bedrock_mantle/xai.grok-4.3": 1000000,
     # 1M context, but may be limited by config.max_model_tokens
@@ -341,7 +343,7 @@ MAX_TOKENS = {
     # -- Bedrock Kimi K3 (cross-region) --
     # https://aws.amazon.com/blogs/machine-learning/introducing-kimi-k3-on-amazon-bedrock/
     'bedrock/moonshotai.kimi-k3': 1000000,
-    # Keep this pinned at 1M context: absent from LiteLLM's bundled cost map
+    # Keep this pinned at 1M context: absent from GoModel's model metadata
     'bedrock/us.moonshotai.kimi-k3': 1000000,
     'bedrock/global.moonshotai.kimi-k3': 1000000,
     # Register the same models through Bedrock Converse; keep them pinned for the same reason
@@ -362,23 +364,23 @@ MAX_TOKENS = {
     'sambanova/gpt-oss-120b': 128000,
     'sambanova/DeepSeek-V3.1': 128000,
     'xai/grok-3-fast': 131072,
-    "xai/grok-build-latest": 500000,  # kept pinned: absent from LiteLLM's bundled cost map
-    "openrouter/x-ai/grok-4.5": 500000,  # kept pinned: absent from LiteLLM's bundled cost map
-    "openrouter/x-ai/grok-4.6": 500000,  # kept pinned: absent from LiteLLM's bundled cost map
-    "openrouter/anthropic/claude-sonnet-5": 1000000,  # kept pinned: LiteLLM 1.108 reports 200000, OpenRouter lists 1M
-    "openrouter/anthropic/claude-sonnet-5.5": 1000000,  # kept pinned: LiteLLM 1.108 reports 200000, OpenRouter lists 1M
-    "openrouter/anthropic/claude-sonnet-4.6": 1000000,  # kept pinned: LiteLLM 1.108 reports 200000, OpenRouter lists 1M
-    "openrouter/anthropic/claude-sonnet-4.5": 1000000,  # kept pinned: LiteLLM 1.108 reports 200000, OpenRouter lists 1M
-    "openrouter/anthropic/claude-opus-5.5": 1000000,  # kept pinned: LiteLLM 1.108 reports 200000, OpenRouter lists 1M
-    "openrouter/anthropic/claude-opus-5": 1000000,  # kept pinned: LiteLLM 1.108 reports 200000, OpenRouter lists 1M
-    "openrouter/anthropic/claude-opus-4.8": 1000000,  # kept pinned: LiteLLM 1.108 reports 200000, OpenRouter lists 1M
-    "openrouter/anthropic/claude-opus-4.7": 1000000,  # kept pinned: LiteLLM 1.108 reports 200000, OpenRouter lists 1M
-    "openrouter/anthropic/claude-opus-4.6": 1000000,  # kept pinned: LiteLLM 1.108 reports 200000, OpenRouter lists 1M
-    "openrouter/anthropic/claude-haiku-5.5": 1000000,  # kept pinned: LiteLLM 1.108 reports 200000, OpenRouter lists 1M
-    "openrouter/anthropic/claude-fable-5.2": 1000000,  # kept pinned: LiteLLM 1.108 reports 200000, OpenRouter lists 1M
-    "openrouter/anthropic/claude-fable-5.1": 1000000,  # kept pinned: LiteLLM 1.108 reports 200000, OpenRouter lists 1M
-    "openrouter/anthropic/claude-fable-5": 1000000,  # kept pinned: LiteLLM 1.108 reports 200000, OpenRouter lists 1M
-    "openrouter/deepseek/deepseek-chat": 163840,  # kept pinned: absent from LiteLLM's bundled cost map
+    "xai/grok-build-latest": 500000,  # kept pinned: absent from GoModel's model metadata
+    "openrouter/x-ai/grok-4.5": 500000,  # kept pinned: absent from GoModel's model metadata
+    "openrouter/x-ai/grok-4.6": 500000,  # kept pinned: absent from GoModel's model metadata
+    "openrouter/anthropic/claude-sonnet-5": 1000000,  # kept pinned: OpenRouter lists 1M
+    "openrouter/anthropic/claude-sonnet-5.5": 1000000,  # kept pinned: OpenRouter lists 1M
+    "openrouter/anthropic/claude-sonnet-4.6": 1000000,  # kept pinned: OpenRouter lists 1M
+    "openrouter/anthropic/claude-sonnet-4.5": 1000000,  # kept pinned: OpenRouter lists 1M
+    "openrouter/anthropic/claude-opus-5.5": 1000000,  # kept pinned: OpenRouter lists 1M
+    "openrouter/anthropic/claude-opus-5": 1000000,  # kept pinned: OpenRouter lists 1M
+    "openrouter/anthropic/claude-opus-4.8": 1000000,  # kept pinned: OpenRouter lists 1M
+    "openrouter/anthropic/claude-opus-4.7": 1000000,  # kept pinned: OpenRouter lists 1M
+    "openrouter/anthropic/claude-opus-4.6": 1000000,  # kept pinned: OpenRouter lists 1M
+    "openrouter/anthropic/claude-haiku-5.5": 1000000,  # kept pinned: OpenRouter lists 1M
+    "openrouter/anthropic/claude-fable-5.2": 1000000,  # kept pinned: OpenRouter lists 1M
+    "openrouter/anthropic/claude-fable-5.1": 1000000,  # kept pinned: OpenRouter lists 1M
+    "openrouter/anthropic/claude-fable-5": 1000000,  # kept pinned: OpenRouter lists 1M
+    "openrouter/deepseek/deepseek-chat": 163840,  # kept pinned: absent from GoModel's model metadata
     'watsonx/meta-llama/llama-3-8b-instruct': 4096,
     "watsonx/meta-llama/llama-3-70b-instruct": 4096,
     "watsonx/meta-llama/llama-3-405b-instruct": 16384,
@@ -387,27 +389,14 @@ MAX_TOKENS = {
     "deepinfra/deepseek-ai/DeepSeek-R1-Distill-Qwen-32B": 128000,
     "deepinfra/deepseek-ai/DeepSeek-R1-Distill-Llama-70B": 128000,
     'xiaomi_mimo/mimo-v2.5': 1048576,
-    # 1M, matching the LiteLLM registry for mimo-v2.5, xiaomi_mimo/ is the native LiteLLM Xiaomi provider,
+    # 1M, matching provider metadata for mimo-v2.5; xiaomi_mimo/ is the native Xiaomi provider,
     # but may be limited by config.max_model_tokens
     'xiaomi_mimo/mimo-v2.5-pro': 1048576,
-    # 1M, matching the LiteLLM registry for mimo-v2.5-pro, but may be limited by config.max_model_tokens
+    # 1M, matching provider metadata for mimo-v2.5-pro, but may be limited by config.max_model_tokens
     # Provider-prefixed Claude model IDs generated from _CLAUDE_MODEL_FAMILIES
     **_claude_tokens,
 }
 
-
-OPENROUTER_ROUTER_MODEL_ALIASES = {
-    "openrouter/auto": "openrouter/openrouter/auto",
-    "openrouter/free": "openrouter/openrouter/free",
-    "openrouter/fusion": "openrouter/openrouter/fusion",
-    "openrouter/pareto-code": "openrouter/openrouter/pareto-code",
-}
-
-
-def normalize_litellm_model(model: str, custom_llm_provider: str = "") -> str:
-    if custom_llm_provider.strip().lower() not in ("", "openrouter"):
-        return model
-    return OPENROUTER_ROUTER_MODEL_ALIASES.get(model, model)
 
 
 USER_MESSAGE_ONLY_MODELS = [
@@ -429,7 +418,7 @@ GROK_REASONING_EFFORT_LEVELS = {
 
 # Claude models that support "extended thinking" through the manual
 # thinking={"type": "enabled", "budget_tokens": ...} request built by
-# LiteLLMAIHandler._configure_claude_extended_thinking(). Only models that
+# model-aware request preparation. Only models that
 # accept budget_tokens belong here. Adaptive-only models (Claude Opus 4.7/4.8,
 # Opus 5/5.5, Sonnet 5/5.5, Haiku 5.5, Fable 5, Fable 5.1) reject budget_tokens with an HTTP 400 and must not be added
 # without also adding an adaptive-thinking code path. This list is the built-in

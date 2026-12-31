@@ -639,6 +639,19 @@ def test_claude_extended_thinking_rejects_cap_below_budget(fake_settings):
         handler._configure_claude_extended_thinking("openrouter/test-model", payload)
 
 
+def test_unset_output_limit_leaves_default_input_capacity(fake_settings, monkeypatch):
+    fake_settings.config.values["max_output_tokens"] = 0
+    handler = gomodel_ai_handler.GoModelAIHandler()
+    monkeypatch.setattr(
+        gomodel_ai_handler,
+        "get_cached_model_metadata",
+        lambda model: SimpleNamespace(max_output_tokens=100000),
+    )
+
+    assert handler._resolve_output_token_limit("gomodel/openai/gpt-4o") == 0
+    assert handler.get_output_token_reserve("gomodel/openai/gpt-4o", 4096) == 4096
+
+
 def test_output_token_reserve_uses_metadata_or_default(fake_settings, monkeypatch):
     fake_settings.config.values["max_output_tokens"] = 0
     handler = gomodel_ai_handler.GoModelAIHandler()
@@ -696,7 +709,7 @@ async def test_stream_read_timeout_becomes_api_timeout_error(fake_settings):
     stream = ExplodingStream()
     handler = gomodel_ai_handler.GoModelAIHandler()
 
-    with pytest.raises(openai.APIError):
+    with pytest.raises(openai.APITimeoutError):
         await handler._consume_stream(stream, "openai/gpt-4o")
 
     assert stream.closed is True

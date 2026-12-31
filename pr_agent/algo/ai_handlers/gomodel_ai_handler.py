@@ -620,9 +620,6 @@ class GoModelAIHandler(BaseAiHandler):
     def _resolve_output_token_limit(self, model: str) -> int:
         """Return the positive output cap selected by request controls."""
         output_tokens = _coerce_positive_int(self._settings.config.get("max_output_tokens", 0), 0)
-        if output_tokens <= 0:
-            metadata = get_cached_model_metadata(model)
-            output_tokens = metadata.max_output_tokens if metadata else 0
 
         if model.startswith("openrouter/"):
             openrouter_output_tokens = _coerce_token_value(self._openrouter_controls.get("max_tokens", 0))
@@ -645,7 +642,11 @@ class GoModelAIHandler(BaseAiHandler):
             default_tokens = int(default_output_tokens)
         except (TypeError, ValueError, OverflowError):
             return 0
-        return max(default_tokens, 0)
+        default_tokens = max(default_tokens, 0)
+        metadata = get_cached_model_metadata(model)
+        if metadata and metadata.max_output_tokens > 0:
+            return min(default_tokens, metadata.max_output_tokens)
+        return default_tokens
 
     def _cache_control_injection_points(self) -> list[dict]:
         value = self._settings.get("gomodel.cache_control_injection_points", [])

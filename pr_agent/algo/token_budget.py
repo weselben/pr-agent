@@ -255,7 +255,7 @@ def get_max_tokens(
 async def prepare_model_token_limits(ai_handler, model: str) -> None:
     """Prepare optional model metadata before synchronous prompt budgeting."""
     if gomodel_tokens.is_gomodel_model(model):
-        has_custom_limit = _resolve_max_tokens(model, True) is not None
+        has_custom_limit = _as_int(get_settings().config.custom_model_max_tokens) > 0
         try:
             metadata = await gomodel_tokens.fetch_model_metadata(model)
         except Exception as error:
@@ -420,7 +420,7 @@ class AttemptTokenBudget:
             metadata = gomodel_tokens.get_cached_model_metadata(model)
             if metadata is not None and metadata.max_output_tokens > 0:
                 def metadata_output_reserve(_model, default_output_tokens):
-                    return max(_positive_int(default_output_tokens) or 0, metadata.max_output_tokens)
+                    return min(_positive_int(default_output_tokens) or 0, metadata.max_output_tokens)
 
                 output_token_reserve = metadata_output_reserve
         return cls(

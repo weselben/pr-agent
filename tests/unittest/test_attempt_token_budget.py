@@ -613,6 +613,25 @@ def test_fit_optional_text_suffix_cut_drops_dangling_multibyte_fragments(monkeyp
     assert len(fitted.optional_text) < len(optional_text)
 
 
+def test_fit_optional_text_preserves_text_with_approximate_encoder():
+    handler = FakeTokenHandler()
+    handler.encoder = token_handler_module._ApproximateTokenEncoder()
+    budget = token_budget_module.AttemptTokenBudget("attempt-model", handler, handler, 160)
+    optional_text = "x" * 1200
+
+    fitted = budget.fit_optional_text(
+        optional_text,
+        lambda optional: ("sys", optional),
+        ai_handler=object(),
+        default_output_tokens=1,
+    )
+
+    assert fitted.optional_text.startswith("x")
+    assert fitted.optional_text.endswith(token_budget_module.DEFAULT_TRUNCATION_MARKER)
+    assert len(fitted.optional_text) > len(token_budget_module.DEFAULT_TRUNCATION_MARKER)
+    assert len(fitted.optional_text) < len(optional_text)
+
+
 def test_fit_optional_text_rejects_required_prompt_that_cannot_fit(monkeypatch):
     handler = FakeTokenHandler()
     budget = token_budget_module.AttemptTokenBudget("attempt-model", handler, handler, 58)

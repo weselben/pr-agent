@@ -4,6 +4,8 @@ from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import pytest
+
 from pr_agent.algo import gomodel, token_budget, token_handler
 from pr_agent.algo.run_details import get_run_details, init_run_details, record_ai_call
 from pr_agent.commands import pr_help_message
@@ -289,6 +291,17 @@ async def test_prepare_model_token_limits_fetches_metadata_with_custom_limit(mon
     await token_budget.prepare_model_token_limits(None, "gomodel/openai/test-model")
 
     fetch.assert_awaited_once_with("gomodel/openai/test-model")
+
+
+async def test_stale_metadata_is_not_a_custom_limit(monkeypatch):
+    settings(monkeypatch)
+    stale_metadata = gomodel.GoModelModelMetadata(context_window=32000)
+    monkeypatch.setattr(gomodel, "get_cached_model_metadata", lambda model: stale_metadata)
+    fetch = AsyncMock(side_effect=gomodel.GoModelError("metadata unavailable"))
+    monkeypatch.setattr(gomodel, "fetch_model_metadata", fetch)
+
+    with pytest.raises(token_budget.ModelContextPreparationError):
+        await token_budget.prepare_model_token_limits(None, "gomodel/openai/test-model")
 
 
 def test_help_go_model_metadata_limits_output_budget(monkeypatch):

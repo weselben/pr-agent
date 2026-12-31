@@ -353,20 +353,26 @@ jobs:
           permission-issues: write
           permission-pull-requests: write
 
-      - name: Run sponsored PR-Agent
-        uses: docker://pragent/pr-agent:github_action
+      - name: Checkout self-review image source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          entrypoint: /bin/sh
-          args: >-
-            -c "export GITHUB_EVENT_NAME=$PR_AGENT_EVENT_NAME;
-            export GITHUB_EVENT_PATH=$PR_AGENT_EVENT_PATH;
-            exec /entrypoint.sh"
+          persist-credentials: false
+
+      - name: Build self-review image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        with:
+          context: .
+          file: ./docker/Dockerfile
+          target: github_action
+          tags: pr-agent:self-review
+          load: true
+          push: false
+
+      - name: Run self-built PR-Agent
         env:
           GITHUB_TOKEN: ${{ steps.app-token.outputs.token || github.token }}
           ARTIFACT_PATH: ${{ steps.context-artifact.outcome == 'success' && steps.context-artifact.outputs.path || '' }}
           ARTIFACT_INSTRUCTIONS: ${{ steps.context-artifact.outcome == 'success' && needs.prepare_review.outputs.instructions || '' }}
-          # The image follows the latest release: v0.50.0 reads TARGET_TOOLS, releases after #4838 read
-          # TARGET_COMMANDS. Drop TARGET_TOOLS once the image includes #4838.
           ARTIFACTS__TARGET_TOOLS: '["pr_reviewer"]'
           ARTIFACTS__TARGET_COMMANDS: '["pr_reviewer"]'
           # The app token posts as `<app-slug>[bot]` and cannot call `GET /user`, so name that login
@@ -420,3 +426,54 @@ jobs:
           OTEL_EXPORTER_OTLP_ENDPOINT: ${{ vars.GRAFANA_OTLP_ENDPOINT }}
           OTEL_EXPORTER_OTLP_HEADERS: ${{ vars.GRAFANA_OTLP_ENDPOINT != '' && format('Authorization=Basic {0}', secrets.GRAFANA_OTLP_AUTH) || '' }}
           OTEL_SERVICE_NAME: pr-agent
+        run: |
+          docker run --rm \
+            -e GITHUB_TOKEN \
+            -e ARTIFACT_PATH \
+            -e ARTIFACT_INSTRUCTIONS \
+            -e ARTIFACTS__TARGET_TOOLS \
+            -e ARTIFACTS__TARGET_COMMANDS \
+            -e GITHUB__AGENT_LOGIN \
+            -e PR_AGENT_EVENT_NAME \
+            -e PR_AGENT_EVENT_PATH \
+            -e GOMODEL_API_BASE \
+            -e GOMODEL_API_KEY \
+            -e CONFIG__MODEL \
+            -e CONFIG__MODEL_WEAK \
+            -e CONFIG__MODEL_REASONING \
+            -e CONFIG__FALLBACK_MODELS \
+            -e CONFIG__CUSTOM_MODEL_MAX_TOKENS \
+            -e CONFIG__MAX_MODEL_TOKENS \
+            -e CONFIG__NO_TEMPERATURE_MODELS \
+            -e CONFIG__MAX_OUTPUT_TOKENS \
+            -e CONFIG__LOG_LEVEL \
+            -e CONFIG__OUTPUT_RUN_DETAILS \
+            -e PR_REVIEWER__REQUIRE_MERGE_RECOMMENDATION \
+            -e PR_REVIEWER__REQUIRE_RISK_ASSESSMENT \
+            -e PR_REVIEWER__PUBLISH_MERGE_RECOMMENDATION_STATUS \
+            -e CONFIG__ENABLE_AUTO_APPROVAL \
+            -e CONFIG__USE_REPO_SETTINGS_FILE \
+            -e PR_DESCRIPTION__PUBLISH_DESCRIPTION_AS_COMMENT \
+            -e PR_DESCRIPTION__ADD_ORIGINAL_USER_DESCRIPTION \
+            -e PR_CODE_SUGGESTIONS__FOCUS_ONLY_ON_PROBLEMS \
+            -e PR_CODE_SUGGESTIONS__PUBLISH_OUTPUT_NO_SUGGESTIONS \
+            -e GITHUB_ACTION_CONFIG__AUTO_DESCRIBE \
+            -e GITHUB_ACTION_CONFIG__AUTO_REVIEW \
+            -e GITHUB_ACTION_CONFIG__AUTO_IMPROVE \
+            -e GITHUB_ACTION_CONFIG__FAIL_ON_COMMAND_ERRORS \
+            -e OTEL__IS_ENABLED \
+            -e OTEL__EXPORTER_TYPE \
+            -e OTEL__ENVIRONMENT \
+            -e OTEL__OTLP_ENDPOINT \
+            -e OTEL__OTLP_HEADERS \
+            -e OTEL_EXPORTER \
+            -e OTEL_EXPORTER_OTLP_ENDPOINT \
+            -e OTEL_EXPORTER_OTLP_HEADERS \
+            -e OTEL_SERVICE_NAME \
+            -v "$GITHUB_WORKSPACE:/github/workspace" \
+            -v "$GITHUB_EVENT_PATH:/github/workflow/event.json:ro" \
+            --entrypoint /bin/sh \
+            pr-agent:self-review \
+            -c 'export GITHUB_EVENT_NAME=$PR_AGENT_EVENT_NAME;
+                export GITHUB_EVENT_PATH=$PR_AGENT_EVENT_PATH;
+                exec /entrypoint.sh'

@@ -918,11 +918,8 @@ By default PR-Agent does not send an output token limit on model calls, so the
 provider's own default applies. On some providers that default is low — for example, AWS Bedrock
 (Converse API) can cap Claude reasoning models at 4096 output tokens, and since reasoning tokens
 count against that budget, the visible answer can come back empty or truncated. Set
-`config.max_output_tokens` to a positive value (e.g. `16000`) to send it to the model as
-`max_completion_tokens` for native OpenAI/Azure GPT-6 models and recognized Astra IDs,
-including bare Astra IDs on custom providers. OpenRouter Astra uses this parameter only
-without a routing suffix or with `:nitro`/`:floor`. Other routes use `max_tokens`, and
-the `azure_text` and `text-completion-openai` routes always use `max_tokens`.
+`config.max_output_tokens` to a positive value (e.g. `16000`) to send it to the gateway
+as `max_tokens` on every model route.
 Use a value supported by the selected model. GPT-6 Astra, Sol, Luna, and GPT-6.1 Sol support
 at most 128,000 output tokens, including reasoning tokens.
 PR-Agent does not automatically clamp this setting to the model's output limit.

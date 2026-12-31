@@ -32,9 +32,6 @@ class _ApproximateTokenEncoder:
         text = text or ""
         return [0] * max(1, (len(text.encode("utf-8")) + 3) // 4)
 
-    def decode(self, tokens, errors=None):
-        return ""
-
 
 _use_custom_tiktoken_files()
 

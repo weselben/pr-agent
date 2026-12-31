@@ -96,7 +96,7 @@ docker run --rm -it --env-file .env pragent/pr-agent:latest --pr_url <pr_url> <c
 
 If you encounter an error when running the Docker image, it is almost always due to a misconfiguration of api keys or tokens.
 
-Note that the model gateway sometimes returns non-informative error messages such as `APIError: OpenAIException - Connection error.`
+Note that litellm, which is used by pr-agent, sometimes returns non-informative error messages such as `APIError: OpenAIException - Connection error.`
 Carefully check the api keys and tokens you provided and make sure they are correct.
 Adjustments may be needed depending on your llm provider.
 

@@ -374,10 +374,11 @@ jobs:
           GITHUB__AGENT_LOGIN: ${{ steps.app-token.outputs.app-slug && format('{0}[bot]', steps.app-token.outputs.app-slug) || '' }}
           PR_AGENT_EVENT_NAME: ${{ needs.prepare_review.outputs.event_name }}
           PR_AGENT_EVENT_PATH: ${{ github.event_name == 'workflow_dispatch' && '/github/workspace/pr-agent-event.json' || '/github/workflow/event.json' }}
-          OPENAI_KEY: ${{ secrets.QODO_SPONSORSHIP_LLM_KEY }}
-          CONFIG__MODEL: openai/gpt-6.1-sol
-          CONFIG__MODEL_WEAK: openai/gpt-6.1-sol
-          CONFIG__MODEL_REASONING: openai/gpt-6.1-sol
+          GOMODEL_API_BASE: ${{ vars.GOMODEL_API_BASE }}
+          GOMODEL_API_KEY: ${{ secrets.GOMODEL_API_KEY }}
+          CONFIG__MODEL: gpt-6.1-sol
+          CONFIG__MODEL_WEAK: gpt-6.1-sol
+          CONFIG__MODEL_REASONING: gpt-6.1-sol
           CONFIG__FALLBACK_MODELS: '[]'
           CONFIG__CUSTOM_MODEL_MAX_TOKENS: '256000'
           CONFIG__MAX_MODEL_TOKENS: '256000'
@@ -408,19 +409,14 @@ jobs:
           GITHUB_ACTION_CONFIG__FAIL_ON_COMMAND_ERRORS: 'true'
           # Grafana Cloud telemetry stays off unless the GRAFANA_OTLP_ENDPOINT variable is set;
           # the GRAFANA_OTLP_AUTH secret holds only the base64 "instanceID:token" value.
-          # Neither PR-Agent's [otel] parser nor LiteLLM's (which bypasses the OTel SDK's URL-decoding
-          # of OTEL_EXPORTER_OTLP_HEADERS) decodes %20, so both headers use a literal space.
+          # PR-Agent's [otel] parser does not decode %20 in OTEL_EXPORTER_OTLP_HEADERS,
+          # so both headers use a literal space.
           OTEL__IS_ENABLED: ${{ vars.GRAFANA_OTLP_ENDPOINT != '' && 'true' || 'false' }}
           OTEL__EXPORTER_TYPE: otlp
           OTEL__ENVIRONMENT: production
           OTEL__OTLP_ENDPOINT: ${{ vars.GRAFANA_OTLP_ENDPOINT }}
           OTEL__OTLP_HEADERS: ${{ vars.GRAFANA_OTLP_ENDPOINT != '' && format('Authorization=Basic {0}', secrets.GRAFANA_OTLP_AUTH) || '' }}
-          LITELLM__SUCCESS_CALLBACK: ${{ vars.GRAFANA_OTLP_ENDPOINT != '' && '["otel"]' || '' }}
-          LITELLM__FAILURE_CALLBACK: ${{ vars.GRAFANA_OTLP_ENDPOINT != '' && '["otel"]' || '' }}
-          # Keep prompts and completions (PR code and diffs) out of the exported spans.
-          LITELLM__TURN_OFF_MESSAGE_LOGGING: 'true'
           OTEL_EXPORTER: otlp_http
           OTEL_EXPORTER_OTLP_ENDPOINT: ${{ vars.GRAFANA_OTLP_ENDPOINT }}
           OTEL_EXPORTER_OTLP_HEADERS: ${{ vars.GRAFANA_OTLP_ENDPOINT != '' && format('Authorization=Basic {0}', secrets.GRAFANA_OTLP_AUTH) || '' }}
           OTEL_SERVICE_NAME: pr-agent
-          LITELLM_OTEL_INTEGRATION_ENABLE_METRICS: 'true'

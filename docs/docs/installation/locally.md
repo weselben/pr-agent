@@ -3,11 +3,11 @@ title: "Locally"
 sidebar_position: 3
 ---
 
-To run PR-Agent locally, you first need to acquire two keys:
+To run PR-Agent locally, you first need two pieces of configuration:
 
 Local execution has two distinct cases: use the hosted-provider examples below for an existing PR/MR URL, or use the [Local Git Provider guide](../usage-guide/local_git_provider.md) for branch comparisons without a hosted PR/MR.
 
-1. An API key for your configured [language model provider](../usage-guide/changing_a_model.md). For OpenAI, create one <a href="https://platform.openai.com/api-keys" target="_blank" rel="noopener noreferrer">here</a>.
+1. The URL and API key for your [GoModel gateway](../usage-guide/changing_a_model.md). Provider credentials are configured in the gateway, not PR-Agent.
 2. A personal access token from your Git platform (GitHub, GitLab, BitBucket, Gitea) with repo scope. GitHub token, for example, can be issued from <a href="https://github.com/settings/tokens" target="_blank" rel="noopener noreferrer">here</a>
 
 ## Using Docker image
@@ -19,7 +19,7 @@ To invoke a command (for example `review`), you can run PR-Agent directly from t
 - For GitHub:
 
     ```bash
-    docker run --rm -it -e OPENAI__KEY=<your_openai_key> -e GITHUB__USER_TOKEN=<your_github_token> pragent/pr-agent:latest --pr_url <pr_url> review
+    docker run --rm -it -e GOMODEL_API_BASE=<your_gateway_url> -e GOMODEL_API_KEY=<your_gateway_key> -e GITHUB__USER_TOKEN=<your_github_token> pragent/pr-agent:latest --pr_url <pr_url> review
     ```
 
     If you are using GitHub enterprise server, you need to specify the custom url as variable.
@@ -38,7 +38,7 @@ To invoke a command (for example `review`), you can run PR-Agent directly from t
 - For GitLab:
 
     ```bash
-    docker run --rm -it -e OPENAI__KEY=<your key> -e CONFIG__GIT_PROVIDER=gitlab -e GITLAB__PERSONAL_ACCESS_TOKEN=<your token> pragent/pr-agent:latest --pr_url <pr_url> review
+    docker run --rm -it -e GOMODEL_API_BASE=<your_gateway_url> -e GOMODEL_API_KEY=<your_gateway_key> -e CONFIG__GIT_PROVIDER=gitlab -e GITLAB__PERSONAL_ACCESS_TOKEN=<your token> pragent/pr-agent:latest --pr_url <pr_url> review
     ```
 
     If you have a dedicated GitLab instance, you need to specify the custom url as variable:
@@ -50,13 +50,13 @@ To invoke a command (for example `review`), you can run PR-Agent directly from t
 - For BitBucket:
 
     ```bash
-    docker run --rm -it -e CONFIG__GIT_PROVIDER=bitbucket -e OPENAI__KEY=$OPENAI_API_KEY -e BITBUCKET__BEARER_TOKEN=$BITBUCKET_BEARER_TOKEN pragent/pr-agent:latest --pr_url=<pr_url> review
+    docker run --rm -it -e CONFIG__GIT_PROVIDER=bitbucket -e GOMODEL_API_BASE=$GOMODEL_API_BASE -e GOMODEL_API_KEY=$GOMODEL_API_KEY -e BITBUCKET__BEARER_TOKEN=$BITBUCKET_BEARER_TOKEN pragent/pr-agent:latest --pr_url=<pr_url> review
     ```
 
 - For Gitea:
 
     ```bash
-    docker run --rm -it -e OPENAI__KEY=<your key> -e CONFIG__GIT_PROVIDER=gitea -e GITEA__PERSONAL_ACCESS_TOKEN=<your token> pragent/pr-agent:latest --pr_url <pr_url> review
+    docker run --rm -it -e GOMODEL_API_BASE=<your_gateway_url> -e GOMODEL_API_KEY=<your_gateway_key> -e CONFIG__GIT_PROVIDER=gitea -e GITEA__PERSONAL_ACCESS_TOKEN=<your token> pragent/pr-agent:latest --pr_url <pr_url> review
     ```
 
     If you have a dedicated Gitea instance, you need to specify the custom url as variable:
@@ -81,7 +81,8 @@ You can define the environment variables in a plain text file named `.env` with 
 CONFIG__GIT_PROVIDER="gitlab"
 GITLAB__URL="<your url>"
 GITLAB__PERSONAL_ACCESS_TOKEN="<your token>"
-OPENAI__KEY="<your key>"
+GOMODEL_API_BASE="<your gateway url>"
+GOMODEL_API_KEY="<your gateway key>"
 ```
 
 Then, you can run `pr_agent` using Docker with the following command:
@@ -96,7 +97,7 @@ docker run --rm -it --env-file .env pragent/pr-agent:latest --pr_url <pr_url> <c
 
 If you encounter an error when running the Docker image, it is almost always due to a misconfiguration of api keys or tokens.
 
-Note that litellm, which is used by pr-agent, sometimes returns non-informative error messages such as `APIError: OpenAIException - Connection error.`
+Check that the gateway URL and key are correct, and that the gateway can authenticate to the selected provider.
 Carefully check the api keys and tokens you provided and make sure they are correct.
 Adjustments may be needed depending on your llm provider.
 
@@ -116,7 +117,7 @@ Git provider SDKs are optional extras, so install the one for your provider: `gi
 
 Then run the relevant command with the script below.
 <br>
-Make sure to fill in the required parameters (`user_token`, `openai_key`, `pr_url`, `command`):
+Make sure to fill in the required parameters (`user_token`, `api_base`, `api_key`, `pr_url`, `command`):
 
 ```python
 from pr_agent import cli
@@ -126,13 +127,15 @@ def main():
     # Fill in the following values
     provider = "github" # github/gitlab/bitbucket/azure
     user_token = "..."  #  user token
-    openai_key = "..."  # OpenAI key
+    api_base = "..."  # GoModel gateway URL
+    api_key = "..."  # GoModel gateway key
     pr_url = "..."      # PR URL, for example 'https://github.com/the-pr-agent/pr-agent/pull/809'
     command = "/review" # Command to run (e.g. '/review', '/describe', '/ask "What is the purpose of this PR?"', ...)
 
     # Setting the configurations
     get_settings().set("CONFIG.git_provider", provider)
-    get_settings().set("openai.key", openai_key)
+    get_settings().set("gomodel.api_base", api_base)
+    get_settings().set("gomodel.api_key", api_key)
     get_settings().set("github.user_token", user_token)
 
     # Run the command. Feedback will appear in GitHub PR comments

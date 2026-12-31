@@ -15,8 +15,6 @@ updates:
         applies-to: version-updates
         patterns:
           - "*"
-        exclude-patterns:
-          - litellm
         update-types:
           - minor
           - patch
@@ -24,8 +22,6 @@ updates:
         applies-to: version-updates
         patterns:
           - "*"
-        exclude-patterns:
-          - litellm
         update-types:
           - major
     commit-message:

@@ -692,7 +692,7 @@ class ExplodingStream:
 
 
 @pytest.mark.asyncio
-async def test_stream_read_timeout_becomes_retryable_api_error(fake_settings):
+async def test_stream_read_timeout_becomes_api_timeout_error(fake_settings):
     stream = ExplodingStream()
     handler = gomodel_ai_handler.GoModelAIHandler()
 

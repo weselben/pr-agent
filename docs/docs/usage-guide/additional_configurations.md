@@ -391,8 +391,8 @@ The same value is forwarded as the provider's session header where one exists, s
 Go's required `x-opencode-session`. The value includes the PR's host and repository path, so
 enabling the setting sends them to that provider.
 
-Requests without a PR, such as the `doctor` model ping and the MOSAICO health probe, use a random
-`pr-agent-<uuid>` value generated once per process instead.
+Requests without a PR, such as the `doctor` model ping and the MOSAICO health probe, use a
+deterministic `pr-agent-<process-hash>` value generated once per process instead.
 
 ## Integrating with Logging Observability Platforms
 
@@ -407,7 +407,6 @@ PR-Agent still emits its own command-layer telemetry, described below, which cov
 command runs, on which git provider, and whether it succeeded. That layer never includes prompt or
 response content.
 
-## Built-in OpenTelemetry command telemetry
 ## Built-in OpenTelemetry command telemetry
 
 PR-Agent can emit its own [OpenTelemetry](https://opentelemetry.io/) signals for utilization and adoption tracking. These cover the **command** layer — how often each command runs, on which git provider, whether it succeeded, and how many tokens it consumes — which no LLM-level integration can report, because many failures happen before any model call:

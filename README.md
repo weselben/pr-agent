@@ -107,7 +107,8 @@ jobs:
     - name: PR Agent action step
       uses: the-pr-agent/pr-agent@main
       env:
-        OPENAI_KEY: ${{ secrets.OPENAI_KEY }}
+        GOMODEL_API_BASE: ${{ vars.GOMODEL_API_BASE }}
+        GOMODEL_API_KEY: ${{ secrets.GOMODEL_API_KEY }}
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 ```
 [Full GitHub Action setup guide](https://docs.pr-agent.ai/installation/github/#run-as-a-github-action)
@@ -118,7 +119,8 @@ Run PR-Agent locally on your repository:
 
 ```bash
 pip install "pr-agent[github]"
-export OPENAI__KEY=your_openai_key
+export GOMODEL_API_BASE=your_gateway_endpoint
+export GOMODEL_API_KEY=your_gateway_api_key
 export GITHUB__USER_TOKEN=your_github_token
 pr-agent --pr_url https://github.com/owner/repo/pull/123 review
 ```
@@ -149,7 +151,7 @@ Full notes for every release are on the [Releases page](https://github.com/the-p
 **Platform Agnostic**:
 - **Git Providers**: GitHub, GitLab, BitBucket, Azure DevOps, Gitea
 - **Deployment**: CLI, GitHub Actions, Docker, self-hosted, webhooks
-- **AI Models**: OpenAI GPT, Anthropic Claude, Google Gemini, DeepSeek, Mistral, and any other model reachable through LiteLLM (Azure OpenAI, AWS Bedrock, Vertex AI, Databricks, OpenRouter, Ollama, and more) — see [Changing a model](https://docs.pr-agent.ai/usage-guide/changing_a_model/)
+- **AI Models**: OpenAI GPT, Anthropic Claude, Google Gemini, DeepSeek, Mistral, and any other model routed through the configured GoModel gateway (Azure OpenAI, AWS Bedrock, Vertex AI, Databricks, OpenRouter, Ollama, and more) — see [Changing a model](https://docs.pr-agent.ai/usage-guide/changing_a_model/)
 
 **Open Source Benefits**:
 - Full control over your data and infrastructure
@@ -225,8 +227,7 @@ The following diagram illustrates PR-Agent commands and their flow:
 
 ### Self-hosted PR-Agent
 
-- If you host PR-Agent with your OpenAI API key, it is between you and OpenAI. You can read their API data privacy policy here:
-https://openai.com/enterprise-privacy
+- If you host PR-Agent with a GoModel gateway key, keep the gateway key and provider credentials under your gateway's data-handling controls. Review your gateway and selected model provider privacy policies before deployment.
 
 ## Contributing
 

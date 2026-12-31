@@ -208,11 +208,6 @@ def _resolve_max_tokens(model, ignore_max_model_tokens=False, *, custom_llm_prov
             tmp = tmp.removeprefix("openai/").removeprefix("azure/")
         if tmp.startswith("gpt-5") and "_thinking" in tmp:
             model_for_max_tokens = tmp.replace("_thinking", "")
-            settings_get = getattr(settings, "get", None)
-            callable(settings_get) and (
-                settings_get("OPENAI.API_TYPE", None) == "azure"
-                or bool(settings_get("AZURE_AD.CLIENT_ID", None))
-            )
     if model in GPT6_MAX_INPUT_TOKENS and not native_gpt6_route and custom_max_tokens > 0:
         max_tokens_model = custom_max_tokens
     elif model in MAX_TOKENS and use_registered_context:

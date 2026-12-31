@@ -153,7 +153,7 @@ Requests route through the configured gateway, so provider headers are configure
 
 You can run models locally through either [VLLM](https://docs.vllm.ai/en/latest/) or [Ollama](https://docs.ollama.com/)
 
-E.g. to use a new model locally via Ollama, set in `.secrets.toml` or in a configuration file:
+E.g. to use a new model locally via Ollama, set the PR-Agent model:
 
 ```toml
 [config]
@@ -163,10 +163,9 @@ reasoning_effort = "none" # disable thinking for this example
 additional_reasoning_effort_models = ["ollama/qwen3.8:27b"]
 custom_model_max_tokens=32768 # match the Ollama server's effective context window
 duplicate_prompt_examples=true # will duplicate the examples in the prompt, to help the model to generate structured output
-
-[ollama]
-api_base = "http://localhost:11434" # or whatever port you're running Ollama on
 ```
+
+Configure the Ollama endpoint and credentials in GoModel. PR-Agent sends only its gateway key.
 
 Ollama's context window may be too small for PR-Agent prompts and pull-request diffs. Set `OLLAMA_CONTEXT_LENGTH` to suit your model and available memory. For the [`qwen3.8:27b` tag](https://ollama.com/library/qwen3.8:27b) used above, start the server with `OLLAMA_CONTEXT_LENGTH=32768 ollama serve` to match the example's 32K budget rather than assuming the tag's full 256K context is available. [Ollama's context-length guide](https://docs.ollama.com/context-length) recommends at least 64K for coding and agent workloads when the model and available memory allow it.
 
@@ -200,17 +199,13 @@ model = "huggingface/google/gemma-4-12B-it"
 fallback_models=[]
 reasoning_effort = "none" # avoid requesting thinking when forwarded
 custom_model_max_tokens=32768 # example; use your deployed endpoint's supported input-token limit
-
-[huggingface] # in .secrets.toml
-key = "..." # your Hugging Face API key
-api_base = "..." # the base URL for your Hugging Face inference endpoint
 ```
 
 Deploy the selected model first (see the [verified Inference Endpoints deployment recipe](https://endpoints.huggingface.co/new/google/gemma-4-12B-it)), accept its access terms if required, and adjust `custom_model_max_tokens` to the endpoint's supported input-token limit, not its total context window.
 
 Gemma 4's [vLLM reasoning mode](https://docs.vllm.ai/en/latest/features/reasoning_outputs/) is opt-in by default. PR-Agent only forwards `reasoning_effort` when reasoning support is recognized or explicitly configured; `"none"` avoids enabling thinking if the parameter is forwarded.
 
-(you can obtain a Hugging Face access token from [here](https://huggingface.co/settings/tokens))
+Configure the Hugging Face endpoint and credentials in GoModel. PR-Agent sends only its gateway key.
 
 ### Replicate
 
@@ -221,13 +216,9 @@ To use Llama 3 with Replicate, for example, set:
 model = "replicate/meta/meta-llama-3-8b-instruct"
 fallback_models=[]
 custom_model_max_tokens=8000 # Set an explicit limit when the gateway has no metadata for this model.
-[replicate] # in .secrets.toml
-key = "..."
 ```
 
-(you can obtain a Replicate API token from [here](https://replicate.com/account/api-tokens))
-
-Also, review the [.secrets_template.toml](https://github.com/the-pr-agent/pr-agent/blob/main/pr_agent/settings/.secrets_template.toml) file for instructions on how to set keys for other models.
+Configure the Replicate API token in GoModel. PR-Agent sends only its gateway key.
 
 ### Groq
 
@@ -237,11 +228,9 @@ To use a [GroqCloud model](https://console.groq.com/docs/models), prefix its mod
 [config] # in configuration.toml
 model = "groq/openai/gpt-oss-120b"
 fallback_models = []
-[groq] # in .secrets.toml
-key = "..." # your Groq API key
 ```
 
-(you can obtain a Groq key from [here](https://console.groq.com/keys))
+Configure the Groq key in GoModel. PR-Agent sends only its gateway key.
 
 ### SambaNova
 
@@ -251,11 +240,9 @@ To use an available model on SambaCloud, set:
 [config] # in configuration.toml
 model = "sambanova/<model-id>"
 fallback_models = []
-[sambanova] # in .secrets.toml
-key = "..." # your SambaNova api key
 ```
 
-Replace `<model-id>` with an available chat model ID from the [SambaCloud model catalog](https://docs.sambanova.ai/docs/en/models/sambacloud-models), keeping the `sambanova/` prefix. If the gateway cannot resolve the model's input-token limit, set `config.custom_model_max_tokens` to its verified positive input-token limit. The empty fallback list disables fallback models; if you configure any, use models available through their respective providers and configure the required credentials and endpoints. You can obtain a SambaNova key from [here](https://cloud.sambanova.ai/apis).
+Replace `<model-id>` with an available chat model ID from the [SambaCloud model catalog](https://docs.sambanova.ai/docs/en/models/sambacloud-models), keeping the `sambanova/` prefix. If the gateway cannot resolve the model's input-token limit, set `config.custom_model_max_tokens` to its verified positive input-token limit. The empty fallback list disables fallback models; if you configure any, use models available through their respective providers and configure those credentials and endpoints in GoModel. PR-Agent sends only its gateway key.
 
 ### xAI
 
@@ -265,12 +252,9 @@ To use xAI's models with PR-Agent, set:
 [config] # in configuration.toml
 model = "xai/grok-4.6"
 fallback_models = [] # or any other model as fallback
-
-[xai] # in .secrets.toml
-key = "..." # your xAI API key
 ```
 
-You can obtain an xAI API key from [xAI's console](https://console.x.ai/) by creating an account and navigating to the developer settings page.
+Configure the xAI key in GoModel. PR-Agent sends only its gateway key.
 
 Grok 4.5 and Grok 4.6 are registered with a 500K token context window (`xai/grok-4.5`, `xai/grok-4.5-latest`, `xai/grok-build-latest`, `xai/grok-4.6`, `openrouter/x-ai/grok-4.5`, `openrouter/x-ai/grok-4.6`). xAI publishes `grok-4.5-latest` and `grok-build-latest` aliases for Grok 4.5; Grok 4.6 currently has no published alias.
 
@@ -280,28 +264,16 @@ OpenRouter routes (`openrouter/x-ai/grok-4.5`, `openrouter/x-ai/grok-4.6`) apply
 
 ### Vertex AI
 
-Vertex AI needs the `google` extra (`pip install "pr-agent[google]"`). To use Gemini 3.8 Flash on Google's Vertex AI platform, set:
+To use Gemini 3.8 Flash on Google's Vertex AI platform, set:
 
 ```toml
 [config] # in configuration.toml
 model = "vertex_ai/gemini-3.8-flash"
 fallback_models=[]
 no_temperature_models=["gemini-3.8-flash"] # Omit temperature for this model.
-
-[vertexai] # in .secrets.toml
-vertex_project = "my-google-cloud-project"
-vertex_location = "global"
 ```
 
-Your [application default credentials](https://cloud.google.com/docs/authentication/application-default-credentials) will be used for authentication so there is no need to set explicit credentials in most environments.
-
-If you do want to set explicit credentials, then you can use the `GOOGLE_APPLICATION_CREDENTIALS` environment variable set to a path to a json credentials file.
-
-Each handler captures the selected Cloud SDK ADC file and its resource project configuration, including `CLOUDSDK_CONFIG`, the active named configuration, and `CLOUDSDK_CORE_PROJECT`. Later changes apply to new handlers, not existing ones. The quota project remains separate from the resource project. When no ADC file exists at initialization, the handler retains managed-runtime discovery rather than adopting a file created later.
-
-AWS-backed Vertex workload identity federation captures environment credentials and region per handler. Different captured identities use separate credential caches even when they share the same WIF configuration; identical snapshots can reuse a cache entry. Metadata-backed credentials continue refreshing through the captured metadata source.
-
-Vertex external-account credentials with an executable source are intentionally unsupported, including when `GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES=1`. The helper and its cached output can change identity after a handler captures its configuration, so Vertex requests reject this source before using it for authentication. Use a non-executable credential source configured for the intended identity instead; normal credential refresh remains enabled for supported sources.
+Configure the Vertex AI project, location, and application-default credentials in GoModel. PR-Agent sends only its gateway key.
 
 ### Google AI Studio
 
@@ -311,12 +283,9 @@ To use [Google AI Studio](https://aistudio.google.com/) models, set the relevant
 [config] # in configuration.toml
 model="gemini/gemini-3.8-flash"
 fallback_models=[]
-
-[google_ai_studio] # in .secrets.toml
-gemini_api_key = "..."
 ```
 
-If you don't want to set the API key in the .secrets.toml file, you can set the `GOOGLE_AI_STUDIO.GEMINI_API_KEY` environment variable.
+Configure the Google AI Studio API key in GoModel. PR-Agent sends only its gateway key.
 
 Gemini 4 Argon (`gemini/gemini-4-argon`, `vertex_ai/gemini-4-argon`) accepts the `config.reasoning_effort` levels `low`, `medium`, and `high`; `minimal` is normalized to `low` and `xhigh`/`max` are normalized to `high` before the request is sent. Gemini 4 Hydrogen (`gemini/gemini-4-hydrogen`, `vertex_ai/gemini-4-hydrogen`) accepts `low`, `medium`, `high`, and `xhigh`; `minimal` is normalized to `low` and `max` is normalized to `xhigh`. Both share a 1,048,576-token context window across input and output.
 
@@ -330,13 +299,6 @@ model="anthropic/claude-opus-5"
 fallback_models=[]
 ```
 
-And also set the api key in the .secrets.toml file:
-
-```toml
-[anthropic]
-KEY = "..."
-```
-
 See the [Anthropic API documentation](https://docs.anthropic.com/) for the environment variables required for Anthropic, and configure them in the gateway's own environment.
 
 ### Amazon Bedrock
@@ -347,11 +309,6 @@ To use Amazon Bedrock and its foundational models, add the below configuration:
 [config] # in configuration.toml
 model="bedrock/us.anthropic.claude-sonnet-4-6"
 fallback_models=[]
-
-[aws]
-AWS_ACCESS_KEY_ID="..."
-AWS_SECRET_ACCESS_KEY="..."
-AWS_REGION_NAME="us-east-1"
 ```
 
 This example uses the US cross-region inference profile for [Claude Sonnet 4.6](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-sonnet-4-6.html). Enable model access and allow invocation of the profile and its destination foundation models as shown below.
@@ -478,12 +435,7 @@ adaptive regex already matches.
 
 #### Using a Custom VPC Endpoint (PrivateLink)
 
-To route Bedrock traffic through a VPC interface endpoint instead of the public `bedrock-runtime` endpoint, set `AWS_BEDROCK_RUNTIME_ENDPOINT` either as an environment variable or in `[aws]`:
-
-```toml
-[aws]
-AWS_BEDROCK_RUNTIME_ENDPOINT="https://bedrock-runtime.us-east-1.amazonaws.com"
-```
+To route Bedrock traffic through a VPC interface endpoint instead of the public `bedrock-runtime` endpoint, configure `AWS_BEDROCK_RUNTIME_ENDPOINT` in the gateway's AWS provider configuration.
 
 #### Guardrails
 
@@ -499,14 +451,7 @@ model = "deepseek/deepseek-v4-pro"
 fallback_models=["deepseek/deepseek-v4-flash"]
 ```
 
-and fill up your key
-
-```toml
-[deepseek] # in .secrets.toml
-key = "..."
-```
-
-(you can obtain a deepseek-v4 key from [here](https://platform.deepseek.com/api_keys))
+Configure the DeepSeek key in GoModel. PR-Agent sends only its gateway key.
 
 ### CompactifAI
 
@@ -562,14 +507,7 @@ model = "zai/glm-5.2"
 fallback_models=[]
 ```
 
-and fill up your key
-
-```toml
-[zai] # in .secrets.toml
-key = "..."
-```
-
-(you can obtain a Z.AI API key from [here](https://z.ai/))
+Configure the Z.AI API key in GoModel. PR-Agent sends only its gateway key.
 
 ### Kimi (Moonshot)
 
@@ -581,16 +519,7 @@ model = "moonshot/kimi-k3"
 fallback_models=[]
 ```
 
-and fill up your key
-
-```toml
-[moonshot] # in .secrets.toml
-key = "..."
-```
-
-(you can obtain a Moonshot API key from [here](https://platform.moonshot.ai/))
-
-If you are on the China endpoint instead, add `api_base = "https://api.moonshot.cn/v1"` under `[moonshot]`.
+Configure the Moonshot API key and China endpoint, if used, in GoModel. PR-Agent sends only its gateway key.
 
 ### Qwen (DashScope)
 
@@ -602,14 +531,7 @@ model = "dashscope/qwen3.8-max"
 fallback_models=[]
 ```
 
-and fill up your key
-
-```toml
-[dashscope] # in .secrets.toml
-key = "..."
-```
-
-(you can obtain a DashScope API key from [here](https://dashscope.console.aliyun.com/))
+Configure the DashScope API key in GoModel. PR-Agent sends only its gateway key.
 
 ### Xiaomi MiMo
 
@@ -621,14 +543,7 @@ model = "xiaomi_mimo/mimo-v2.5"
 fallback_models=[]
 ```
 
-and fill up your key
-
-```toml
-[xiaomi_mimo] # in .secrets.toml
-key = "..."
-```
-
-(you can obtain a Xiaomi MiMo API key from [here](https://platform.xiaomimimo.com/#/docs))
+Configure the Xiaomi MiMo API key in GoModel. PR-Agent sends only its gateway key.
 
 ### OpenCode Go
 
@@ -645,14 +560,7 @@ add_session_id_to_requests = true
 
 OpenCode Go rejects requests without an `x-opencode-session` header (`MissingSessionID`). `add_session_id_to_requests` sends one per PR, see [Grouping requests by PR](./additional_configurations.md#grouping-requests-by-pr). To use a fixed session instead, set `extra_headers='{"x-opencode-session": "<session id>"}'` in the `[gomodel]` section.
 
-and fill up your key
-
-```toml
-[opencode_go] # in .secrets.toml
-key = "..."
-```
-
-You can also set the `OPENCODE_API_KEY` (or `OPENCODE_GO_API_KEY`) environment variable instead.
+Configure the OpenCode Go key in GoModel. PR-Agent sends only its gateway key.
 
 :::note[Reasoning models can stall on OpenCode Go]
 On large PRs, `deepseek-v4.1-flash` and `deepseek-v4-pro` have been seen streaming reasoning for over 10 minutes without returning an answer, so the request ends in a gateway timeout. Using a different model such as `opencode_go/glm-5.3-flash`, or setting `reasoning_effort = "none"` in the `[config]` section, avoids it.
@@ -666,11 +574,9 @@ To use DeepSeek model with DeepInfra, for example, set:
 [config] # in configuration.toml
 model = "deepinfra/deepseek-ai/DeepSeek-R1-Distill-Llama-70B"
 fallback_models = ["deepinfra/deepseek-ai/DeepSeek-R1-Distill-Qwen-32B"]
-[deepinfra] # in .secrets.toml
-key = "..." # your DeepInfra api key
 ```
 
-(you can obtain a DeepInfra key from [here](https://deepinfra.com/dash/api_keys))
+Configure the DeepInfra key in GoModel. PR-Agent sends only its gateway key.
 
 ### Mistral
 
@@ -680,11 +586,9 @@ To use models like Mistral or Codestral with Mistral, for example, set:
 [config] # in configuration.toml
 model = "mistral/mistral-small-latest"
 fallback_models = ["mistral/mistral-medium-latest"]
-[mistral] # in .secrets.toml
-key = "..." # your Mistral api key
 ```
 
-(you can obtain a Mistral key from [here](https://console.mistral.ai/api-keys))
+Configure the Mistral key in GoModel. PR-Agent sends only its gateway key.
 
 ### Codestral
 
@@ -694,11 +598,9 @@ To use Codestral model with Codestral, for example, set:
 [config] # in configuration.toml
 model = "codestral/codestral-latest"
 fallback_models = []
-[codestral] # in .secrets.toml
-key = "..." # your Codestral api key
 ```
 
-(you can obtain a Codestral key from [here](https://console.mistral.ai/codestral))
+Configure the Codestral key in GoModel. PR-Agent sends only its gateway key.
 
 ### Databricks
 
@@ -708,14 +610,11 @@ To use a model hosted on Databricks (e.g. an Azure Databricks serving endpoint),
 [config] # in configuration.toml
 model = "databricks/<endpoint-name>"
 fallback_models = []
-[databricks] # in .secrets.toml
-api_key = "..." # your Databricks personal access token (PAT)
-api_base = "https://adb-xxxx.azuredatabricks.net/serving-endpoints" # your workspace serving-endpoints URL
 ```
 
 Replace `<endpoint-name>` with the name of an available chat model serving endpoint in your workspace. For Databricks-hosted models, consult the model catalog for your cloud ([Azure](https://learn.microsoft.com/en-us/azure/databricks/machine-learning/foundation-model-apis/supported-models), [AWS](https://docs.databricks.com/aws/en/machine-learning/foundation-model-apis/supported-models), or [Google Cloud](https://docs.databricks.com/gcp/en/machine-learning/foundation-model-apis/supported-models)) and confirm that the model can be queried through a serving endpoint in your workspace. If the gateway cannot resolve the endpoint's input-token limit, set `config.custom_model_max_tokens` to its verified positive input-token limit. See the [Databricks serving endpoint documentation](https://docs.databricks.com/aws/en/machine-learning/foundation-model-apis/supported-models) for details.
 
-The configured PAT and endpoint are captured per handler. When both `DATABRICKS_CLIENT_ID` and `DATABRICKS_CLIENT_SECRET` are set, the gateway performs an OAuth M2M exchange even if a PAT is supplied. An exchange failure can abort the request; after a successful exchange, the supplied PAT replaces the OAuth token in the final Authorization header. Without OAuth M2M credentials or a PAT, optional Databricks SDK authentication remains available. These deployment-owned credentials and profile selection are not request-isolated. Do not change those sources between tenants in a shared process; use request-specific PATs with OAuth M2M credentials unset, or separate processes for distinct workload identities.
+Configure the Databricks PAT or OAuth M2M credentials and workspace endpoint in GoModel. PR-Agent sends only its gateway key. Keep deployment-owned credential selection under the gateway's isolation policy.
 
 ### Openrouter
 
@@ -726,12 +625,9 @@ To use model from Openrouter, for example, set:
 model="openrouter/anthropic/claude-sonnet-5"
 fallback_models=["openrouter/deepseek/deepseek-chat"]
 custom_model_max_tokens=20000
-
-[openrouter]  # in .secrets.toml or passed an environment variable openrouter__key
-key = "..." # your openrouter api key
 ```
 
-(you can obtain an Openrouter API key from [here](https://openrouter.ai/settings/keys))
+Configure the OpenRouter key in GoModel. PR-Agent sends only its gateway key.
 
 OpenRouter's router models can be selected directly without setting `custom_model_max_tokens`:
 
@@ -747,34 +643,6 @@ for the [Auto](https://openrouter.ai/docs/guides/routing/routers/auto-router),
 [Free](https://openrouter.ai/docs/guides/routing/routers/free-router),
 [Fusion](https://openrouter.ai/docs/guides/routing/routers/fusion-router), and
 [Pareto](https://openrouter.ai/docs/guides/routing/routers/pareto-router) routers.
-
-#### OpenRouter model context discovery
-
-The handler can fill context-window metadata gaps on its captured
-official OpenRouter global route. Existing built-in, custom, alias and SDK limits
-take precedence; positive SDK limits are not corrected. Gateways, unproven routes
-and custom handler subclasses keep their existing behavior.
-
-**Network requests:** If no positive limit is resolved, PR-Agent makes an anonymous
-GET to OpenRouter's [public single-model endpoint](https://openrouter.ai/docs/api_reference/models).
-It sends no inference keys or custom headers, follows no redirects, and is limited
-to five seconds and one MiB. Completed lookups are reused within a command, not across commands.
-
-**How to opt out:** Gateway-side offline configuration disables this public lookup.
-A verified positive `config.custom_model_max_tokens` avoids metadata lookup.
-The gateway's cost-map source configuration does not disable public discovery.
-`config.max_model_tokens` caps a resolved window but cannot supply a missing one.
-`/help` ignores this cap when fitting documentation.
-
-**Limits and failures:** If other sources fail and no API record matches the exact
-model ID, set a verified positive `config.custom_model_max_tokens`. Suffixes such as
-`:nitro` or `:floor` are not stripped to inherit a base model's window.
-
-Transport failures, HTTP 408/429/5xx and preparation timeouts try configured fallback
-models; without a working fallback, the command fails.
-
-`context_length` is the total window, not an independent input ceiling or a backend
-guarantee. Output headroom is reserved separately.
 
 With OpenRouter-routed model IDs through the gateway, PR-Agent reads the context window from
 GoModel model metadata. It does not query OpenRouter's public endpoint. If GoModel returns no context

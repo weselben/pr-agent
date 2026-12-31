@@ -3,11 +3,10 @@
 from types import SimpleNamespace
 
 import pytest
-from litellm import token_counter
 
 import pr_agent.commands.pr_line_questions as plq
 from pr_agent.algo.token_budget import MESSAGE_FRAMING_TOKEN_ALLOWANCE, REPLY_FRAMING_TOKEN_ALLOWANCE
-from pr_agent.algo.token_handler import TokenHandler
+from pr_agent.algo.token_handler import TokenEncoder, TokenHandler
 from pr_agent.config_loader import get_settings
 from tests.unittest._settings_helpers import restore_settings, snapshot_settings
 
@@ -136,12 +135,10 @@ async def test_ask_line_keeps_final_prompt_within_budget_after_loading_history(
 
         assert len(ai_handler.requests) == 1 + len(fail_models)
         request = next(item for item in ai_handler.requests if item["model"] == expected_model)
-        prompt_tokens = token_counter(
-            model=expected_model,
-            messages=[
-                {"role": "system", "content": request["system"]},
-                {"role": "user", "content": request["user"]},
-            ],
+        encoder = TokenEncoder.get_token_encoder(expected_model)
+        prompt_tokens = (
+            len(encoder.encode(request["system"], disallowed_special=()))
+            + len(encoder.encode(request["user"], disallowed_special=()))
         )
         assert prompt_tokens <= 600
         assert len(request["user"]) < len("\n".join(comment.body for comment in comments))

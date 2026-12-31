@@ -4,6 +4,8 @@ from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import pytest
+
 from pr_agent.algo import gomodel, token_budget, token_handler
 from pr_agent.algo.run_details import get_run_details, init_run_details, record_ai_call
 from pr_agent.commands import pr_help_message
@@ -108,14 +110,14 @@ async def test_prepared_go_model_context_limits_prompt_budget(monkeypatch):
     assert requests == ["https://gateway.example/v1/models/openai%2Fgpt-6-luna"]
 
 
-async def test_custom_limit_skips_go_model_metadata_request(monkeypatch):
+async def test_custom_limit_still_fetches_go_model_metadata_request(monkeypatch):
     settings(monkeypatch, custom_model_max_tokens=12000)
-    fetch = AsyncMock()
+    fetch = AsyncMock(return_value=gomodel.GoModelModelMetadata(context_window=100000))
     monkeypatch.setattr(gomodel, "fetch_model_metadata", fetch)
 
     await token_budget.prepare_model_token_limits(object(), "gomodel/openai/gpt-6-luna")
     assert token_budget.get_max_tokens("gomodel/openai/gpt-6-luna") == 12000
-    fetch.assert_not_awaited()
+    fetch.assert_awaited_once_with("gomodel/openai/gpt-6-luna")
 
 
 async def test_token_handler_uses_go_model_counter_for_go_models(monkeypatch):
@@ -258,6 +260,48 @@ async def test_go_model_metadata_cache_is_scoped_to_api_base_and_model(monkeypat
     assert other_model.context_window == 300000
     assert gomodel.get_cached_model_metadata(model) == second
     assert gomodel.get_cached_model_metadata("gomodel/anthropic/claude-sonnet-5") == other_model
+
+
+async def test_go_model_metadata_cache_is_normalized_across_selectors(monkeypatch):
+    monkeypatch.setattr(gomodel, "_metadata_cache", {})
+    values = {
+        "GOMODEL.API_BASE": "https://gateway.example/v1",
+        "GOMODEL.API_KEY": "same-key",
+    }
+    settings_object = SimpleNamespace(
+        get=lambda key, default=None: values.get(key, default)
+    )
+    monkeypatch.setattr(gomodel, "get_settings", lambda use_context=False: settings_object)
+
+    def request_json(url, *, api_key=None, timeout=None):
+        assert url == "https://gateway.example/v1/models/openai%2Ftest-model"
+        return {"metadata": {"context_window": 32000, "max_output_tokens": 4096}}
+
+    monkeypatch.setattr(gomodel, "_request_json", request_json)
+    first = await gomodel.fetch_model_metadata("gomodel/openai/test-model")
+
+    assert gomodel.get_cached_model_metadata("openai/test-model") == first
+
+
+async def test_prepare_model_token_limits_fetches_metadata_with_custom_limit(monkeypatch):
+    settings(monkeypatch, custom_model_max_tokens=8000)
+    fetch = AsyncMock(return_value=gomodel.GoModelModelMetadata(context_window=32000))
+    monkeypatch.setattr(gomodel, "fetch_model_metadata", fetch)
+
+    await token_budget.prepare_model_token_limits(None, "gomodel/openai/test-model")
+
+    fetch.assert_awaited_once_with("gomodel/openai/test-model")
+
+
+async def test_stale_metadata_is_not_a_custom_limit(monkeypatch):
+    settings(monkeypatch)
+    stale_metadata = gomodel.GoModelModelMetadata(context_window=32000)
+    monkeypatch.setattr(gomodel, "get_cached_model_metadata", lambda model: stale_metadata)
+    fetch = AsyncMock(side_effect=gomodel.GoModelError("metadata unavailable"))
+    monkeypatch.setattr(gomodel, "fetch_model_metadata", fetch)
+
+    with pytest.raises(token_budget.ModelContextPreparationError):
+        await token_budget.prepare_model_token_limits(None, "gomodel/openai/test-model")
 
 
 def test_help_go_model_metadata_limits_output_budget(monkeypatch):

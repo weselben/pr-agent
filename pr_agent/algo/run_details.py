@@ -158,7 +158,7 @@ def _read_token_field(usage, *names: str) -> int:
 def _read_cache_token_field(usage, public_name: str, private_name: str) -> int:
     """Read a cache-token field from a provider usage object or dict.
 
-    LiteLLM normalizes common provider fields, while raw payloads may use the
+    Gateway-normalized payloads may differ from raw provider fields, which can use the
     OpenAI details objects or Anthropic/DeepSeek names. The details sub-object
     may be None, so the lookup must never assume it is a mapping.
     """
@@ -207,7 +207,7 @@ def add_token_usage(usage) -> None:
 def _as_decimal_cost(cost_usd, *, allow_zero: bool = False) -> Decimal | None:
     """Normalize a positive finite USD value without introducing float math.
 
-    Zero is rejected on purpose: litellm.completion_cost returns 0.0 both for
+    Zero is rejected on purpose: gateway cost calculators can return 0.0 both for
     zero-priced model entries (e.g. local/ollama models) and for usage without
     billable tokens, so a zero here means "could not be priced", not "free" —
     recording it would render a false "$0.00" with cost status complete.

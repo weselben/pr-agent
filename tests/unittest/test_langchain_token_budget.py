@@ -1,4 +1,4 @@
-"""Keep LangChain token limits tied to its OpenAI client, not LiteLLM routing."""
+"""Keep LangChain token limits tied to its OpenAI client, not gateway routing."""
 
 from datetime import date
 from types import SimpleNamespace
@@ -18,7 +18,7 @@ def settings(monkeypatch):
     values = {"OPENAI.API_TYPE": "", "OPENAI.API_BASE": "https://api.openai.com/v1"}
     settings = SimpleNamespace(
         config=SimpleNamespace(model="gpt-6-sol", custom_model_max_tokens=0, max_model_tokens=0),
-        litellm=SimpleNamespace(custom_llm_provider="ollama"),
+        gomodel=SimpleNamespace(custom_llm_provider="ollama"),
         openai=SimpleNamespace(key="test-key", api_version="test-version", api_base="https://azure.example"),
         get=lambda key, default=None: values.get(key, default),
     )
@@ -96,7 +96,7 @@ def test_terra_langsmith_gateway_requires_verified_context(monkeypatch, settings
 
 
 @pytest.mark.parametrize("api_type", ["", "azure"])
-async def test_native_client_keeps_input_ceiling_despite_litellm_provider(monkeypatch, settings, api_type):
+async def test_native_client_keeps_input_ceiling_despite_gateway_provider(monkeypatch, settings, api_type):
     config, values = settings
     values["OPENAI.API_TYPE"] = api_type
     clients = []
@@ -109,7 +109,7 @@ async def test_native_client_keeps_input_ceiling_despite_litellm_provider(monkey
     assert clients == ["AzureChatOpenAI" if api_type else "ChatOpenAI"]
     assert budget.context_window == 1_050_000
     assert budget.input_token_limit(100_000) == 922_000
-    assert config.litellm.custom_llm_provider == "ollama"
+    assert config.gomodel.custom_llm_provider == "ollama"
 
 
 async def test_azure_client_receives_date_shaped_api_version_as_text(monkeypatch, settings):

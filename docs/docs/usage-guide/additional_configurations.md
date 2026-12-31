@@ -53,9 +53,9 @@ On providers that support GitHub-Flavored Markdown this appends a collapsible se
 
 `Model` shows the model that produced the answer, marked `(fallback)` when the primary model failed and a fallback took over. A fallback run also adds a visible one-line note naming the fallback model, even when `config.output_run_details` is off, because its output quality can differ from the configured model. The note appears wherever the section below can appear. The `Tokens` line appears only when the model provider reports usage. `AI calls` counts the successful LLM invocations made during the run. The flag is disabled by default.
 
-`Estimated API cost` is derived synchronously from each completed LiteLLM response and its finalized usage. LiteLLM can account for cache reads, cache writes, reasoning tokens, and provider-specific usage categories when the response and its pricing data include them. Multi-model runs show a compact breakdown of the known costs. Exact `Decimal` values are retained for aggregation, while public currency output is rounded to two decimal places; a tiny positive value that would round to zero is shown as `<$0.01` instead of `$0.00`. If only some successful calls can be priced, the total is marked `partial` with the priced-call count; if none can be priced, the line reports `unavailable`. Missing pricing is never rendered as `$0`.
+`Estimated API cost` is derived from each completed response's finalized usage and the gateway's pricing metadata. The gateway can account for cache reads, cache writes, reasoning tokens, and provider-specific usage categories when the response and its pricing data include them. Multi-model runs show a compact breakdown of the known costs. Exact `Decimal` values are retained for aggregation, while public currency output is rounded to two decimal places; a tiny positive value that would round to zero is shown as `<$0.01` instead of `$0.00`. If only some successful calls can be priced, the total is marked `partial` with the priced-call count; if none can be priced, the line reports `unavailable`. Missing pricing is never rendered as `$0`.
 
-The amount is an estimate based on LiteLLM's pricing data, not provider-invoice-authoritative billing. Reconcile it with the provider's billing records before using it for accounting or chargeback. Streaming responses are priced only after finalized usage is available; asynchronous callbacks and transient `response_cost` callback metadata are not treated as the sole source of truth. The public section contains only aggregate costs and configured model names, never prompts, response bodies, API keys, or provider request IDs.
+The amount is an estimate based on the gateway's pricing data, not provider-invoice-authoritative billing. Reconcile it with the provider's billing records before using it for accounting or chargeback. Streaming responses are priced only after finalized usage is available; transient callback metadata is not treated as the sole source of truth. The public section contains only aggregate costs and configured model names, never prompts, response bodies, API keys, or provider request IDs.
 
 Notes:
 
@@ -338,9 +338,15 @@ The default log level is "INFO". Set it to "DEBUG" when troubleshooting to inclu
 
 ## Tokenizer files without internet access
 
-PR-Agent counts tokens with [tiktoken](https://github.com/openai/tiktoken), which normally downloads its encoding files from `openaipublic.blob.core.windows.net`. Unless `TIKTOKEN_CACHE_DIR`, `DATA_GYM_CACHE_DIR` or `CUSTOM_TIKTOKEN_CACHE_DIR` is set, PR-Agent points tiktoken at the `o200k_base` and `cl100k_base` files bundled with LiteLLM, so no download is needed.
+PR-Agent counts tokens with [tiktoken](https://github.com/openai/tiktoken), which normally downloads
+its encoding files from `openaipublic.blob.core.windows.net`. If tiktoken cannot load `o200k_base`
+because no cache directory is set, the cache is empty, and network access is blocked, PR-Agent falls
+back to an approximate byte-based estimate and logs a warning. This estimate can be less accurate
+than the provider tokenizer.
 
-If you use your own cache directory, set `CUSTOM_TIKTOKEN_CACHE_DIR` (LiteLLM overwrites `TIKTOKEN_CACHE_DIR`) and place the encoding files there yourself; tiktoken names each file after the SHA-1 of its original download URL.
+For accurate counts in air-gapped deployments, set `TIKTOKEN_CACHE_DIR` or
+`CUSTOM_TIKTOKEN_CACHE_DIR` and provide the `o200k_base` and `cl100k_base` encoding files before the
+first PR-Agent request; tiktoken names each file after the SHA-1 of its original download URL.
 
 ## Attributing requests to a PR on the provider side
 
@@ -364,131 +370,42 @@ add_user_to_requests = true
 The setting is disabled by default, since it shares request-attribution data with the model
 provider: enabling it is an explicit operator choice.
 
-## Grouping requests by PR in LiteLLM
+## Grouping requests by PR
 
-When `add_session_id_to_requests` is enabled, PR-Agent sends a stable
-`x-litellm-session-id` header with every request. LiteLLM stores the value in the
-`session_id` column of its spend logs, so all commands run against the same PR can be
-found and grouped together, even when they arrive as separate requests.
+When `gomodel.add_session_id_to_requests` is enabled, PR-Agent sends a stable
+`X-Session-Id` header with every gateway request. The GoModel gateway records the value in its
+request logs, so all commands run against the same PR can be found and grouped together, even
+when they arrive as separate requests.
 
 ```
-[litellm]
+[gomodel]
 add_session_id_to_requests = true
 ```
 
-The value is derived from the PR URL and normalized to the character set LiteLLM accepts,
-for example `pr-agent-github-com-owner-repo-pull-123-b065a0b1d1c7b721`. A header set explicitly through
-`LITELLM.EXTRA_HEADERS` takes precedence, and the setting is disabled by default.
+The value is derived from the PR URL, for example
+`pr-agent-github-com-owner-repo-pull-123-b065a0b1d1c7b721`. A header set explicitly through
+`gomodel.extra_headers` takes precedence, and the setting is disabled by default. This setting is
+host-owned and cannot be changed by repository configuration.
 
-The same value is passed to LiteLLM as `litellm_session_id`, which LiteLLM forwards as the
-provider's session header where one exists, such as OpenCode Go's required `x-opencode-session`.
-The value includes the PR's host and repository path, so enabling the setting sends them to that provider.
+The same value is forwarded as the provider's session header where one exists, such as OpenCode
+Go's required `x-opencode-session`. The value includes the PR's host and repository path, so
+enabling the setting sends them to that provider.
 
-Requests without a PR, such as the `doctor` model ping and the MOSAICO health probe, use a random
-`pr-agent-<uuid>` value generated once per process instead.
+Requests without a PR, such as the `doctor` model ping and the MOSAICO health probe, use a
+deterministic `pr-agent-<process-hash>` value generated once per process instead.
 
 ## Integrating with Logging Observability Platforms
 
-Various logging observability tools can be used out-of-the box when using the default LiteLLM AI Handler. Simply configure the LiteLLM callback settings in `configuration.toml` and set environment variables according to the LiteLLM [documentation](https://docs.litellm.ai/docs/).
+Model-call observability (per-request logs, token usage, cost, latency) is owned by the GoModel
+gateway. Configure observability export, tracing, and retention in the gateway's own
+configuration; PR-Agent sends only its gateway key and does not attach its own LLM-level callbacks.
 
-> The callback lists are process-wide LiteLLM settings, so only the deployment's own configuration and environment set them; a repository's `.pr_agent.toml` does not. In the GitHub Action, set them as `env` entries in the workflow, for example `LITELLM.SUCCESS_CALLBACK: '["langsmith"]'` and `LITELLM.FAILURE_CALLBACK: '["langsmith"]'`.
+> Model-call logs live in the gateway, so their retention, redaction, and access policy are set
+> there. Keep those policies aligned with your compliance requirements.
 
-For example, to use [LangSmith](https://www.langchain.com/langsmith) you can add the following to your `configuration.toml` file:
-
-```
-[litellm]
-enable_callbacks = true
-success_callback = ["langsmith"]
-failure_callback = ["langsmith"]
-service_callback = []
-```
-
-Then set the following environment variables:
-
-```
-LANGSMITH_API_KEY=<api_key>
-LANGSMITH_PROJECT=<project>
-LANGSMITH_BASE_URL=<url>
-```
-
-To use [Langfuse](https://langfuse.com) for utilization and adoption tracking (LLM cost, token usage, latency, and unique repo adoption), add the following to your configuration:
-
-```toml
-[litellm]
-enable_callbacks = true
-success_callback = ["langfuse_otel"]
-failure_callback = ["langfuse_otel"]
-```
-
-> Note: use `langfuse_otel`, the OpenTelemetry-based integration also used by MOSAICO.
-
-Then set the following environment variables:
-
-```
-LANGFUSE_HOST=https://cloud.langfuse.com
-LANGFUSE_PUBLIC_KEY=<public_key>
-LANGFUSE_SECRET_KEY=<secret_key>
-```
-
-Each LLM call is traced with the command name, git provider, PR URL, model, token counts, and version as tags — giving you full visibility into how pr-agent is being used across your repositories.
-
-### LLM telemetry via LiteLLM's OpenTelemetry integration
-
-To emit OpenTelemetry traces and metrics for the LLM calls themselves — cost in USD, call duration, time to first token, and the input/output token split, on standard `gen_ai.*` semantic-convention names — enable LiteLLM's built-in `otel` callback:
-
-```toml
-[litellm]
-success_callback = ["otel"]
-failure_callback = ["otel"]
-turn_off_message_logging = true
-```
-
-> **Set `turn_off_message_logging = true`.** LiteLLM attaches full prompt and response content to what its
-> callbacks emit, which here means the entire PR diff. This also suppresses PR-Agent's own full prompt/response
-> diagnostics in the LiteLLM and OpenAI handlers, even at `DEBUG` log level or verbosity level 2. It does not sanitize
-> unrelated application logs or third-party callback errors. The default is `false` to preserve existing
-> behavior for Langfuse and LangSmith users. A deployment-level opt-out cannot be disabled by repository
-> settings. Unpublished CLI commands with verbosity level 2 still print model responses to stdout, which
-> may be captured separately; treat that explicit output as sensitive.
-
-The integration is configured through environment variables:
-
-```
-OTEL_EXPORTER=otlp_http            # or "console", "otlp_grpc"
-OTEL_EXPORTER_OTLP_ENDPOINT=https://collector:4318
-OTEL_EXPORTER_OTLP_HEADERS=...
-OTEL_SERVICE_NAME=pr-agent
-LITELLM_OTEL_INTEGRATION_ENABLE_METRICS=true   # metrics are off by default
-```
-
-Pending callbacks are flushed before the CLI and the GitHub Action runner exit, bounded by `callback_timeout_seconds` (see [Custom callbacks](#custom-callbacks)).
-
-### Custom callbacks
-
-If you embed PR-Agent in your own code, you can also register callbacks programmatically — for example a
-`litellm.CustomLogger` that records per-call token usage and cost:
-
-```python
-import litellm
-from pr_agent import cli
-
-class UsageLogger(litellm.integrations.custom_logger.CustomLogger):
-    async def async_log_success_event(self, kwargs, response_obj, start_time, end_time):
-        record_usage(kwargs.get("model"), response_obj)
-
-litellm.callbacks = [UsageLogger()]
-cli.run_command("<pr_url>", "/review")
-```
-
-LiteLLM dispatches these callbacks asynchronously, after the completion call has already returned. PR-Agent
-flushes any pending callbacks before the CLI (and the GitHub Action runner) exits, so they are not lost when
-the event loop is torn down — no configuration required. Use `callback_timeout_seconds` to bound how long
-that flush may take:
-
-```
-[litellm]
-callback_timeout_seconds = 30 # default
-```
+PR-Agent still emits its own command-layer telemetry, described below, which covers how often each
+command runs, on which git provider, and whether it succeeded. That layer never includes prompt or
+response content.
 
 ## Built-in OpenTelemetry command telemetry
 
@@ -499,7 +416,7 @@ PR-Agent can emit its own [OpenTelemetry](https://opentelemetry.io/) signals for
 
 ### Two independent layers
 
-Command telemetry (this section) and [LLM telemetry](#llm-telemetry-via-litellms-opentelemetry-integration) are separate toggles with separate configuration, so you can enable either alone and aggregate them independently. When both are on, the LLM spans are children of the command span in the same trace, so a single command's model calls stay attributable to it.
+Command telemetry (this section) and the gateway's model-call logs are separate layers with separate configuration, so you can enable either alone and aggregate them independently. When both are on, the LLM spans are children of the command span in the same trace, so a single command's model calls stay attributable to it.
 
 Telemetry is disabled by default. To enable it, set in `configuration.toml`:
 

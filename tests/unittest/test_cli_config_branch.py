@@ -15,7 +15,7 @@ def test_run_sets_config_branch_from_cli_flag():
     observed_calls = []
     fake_settings = SimpleNamespace(
         config={},
-        litellm={},
+        gomodel={},
         set=MagicMock(),
     )
 
@@ -38,7 +38,7 @@ def test_run_sets_config_branch_from_env_var():
     observed_calls = []
     fake_settings = SimpleNamespace(
         config={},
-        litellm={},
+        gomodel={},
         set=MagicMock(),
     )
 
@@ -65,7 +65,7 @@ def test_run_whitespace_cli_branch_falls_back_to_env_var():
     observed_calls = []
     fake_settings = SimpleNamespace(
         config={},
-        litellm={},
+        gomodel={},
         set=MagicMock(),
     )
 
@@ -92,7 +92,7 @@ def test_run_reconciles_config_branch_when_absent():
     observed_calls = []
     fake_settings = SimpleNamespace(
         config={},
-        litellm={},
+        gomodel={},
         set=MagicMock(),
     )
 

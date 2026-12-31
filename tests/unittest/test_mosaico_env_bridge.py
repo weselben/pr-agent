@@ -14,9 +14,6 @@ _SNAPSHOT_KEYS = (
     "CONFIG.MODEL",
     "CONFIG.FALLBACK_MODELS",
     "CONFIG.CUSTOM_MODEL_MAX_TOKENS",
-    "LITELLM.SUCCESS_CALLBACK",
-    "LITELLM.FAILURE_CALLBACK",
-    "LITELLM.ENABLE_CALLBACKS",
 )
 _ENV_KEYS = ("API_BASE", "API_KEY", "MODEL_NAME", "MODEL_MAX_TOKENS")
 @pytest.fixture
@@ -55,17 +52,3 @@ def test_env_bridge_adds_openai_provider_prefix_for_bare_models(mosaico_settings
     apply_mosaico_env()
 
     assert mosaico_settings.get("CONFIG.MODEL") == "openai/gpt-4o"
-
-
-def test_langfuse_settings_do_not_register_litellm_callbacks(mosaico_settings, monkeypatch):
-    monkeypatch.setenv("LANGFUSE_HOST", "https://langfuse.example")
-    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "public-key")
-    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "secret-key")
-    mosaico_settings.set("LITELLM.SUCCESS_CALLBACK", ["existing"])
-    mosaico_settings.set("LITELLM.FAILURE_CALLBACK", ["existing"])
-
-    apply_mosaico_env()
-
-    assert mosaico_settings.get("LITELLM.SUCCESS_CALLBACK") == ["existing"]
-    assert mosaico_settings.get("LITELLM.FAILURE_CALLBACK") == ["existing"]
-    assert mosaico_settings.get("LITELLM.ENABLE_CALLBACKS") is not True

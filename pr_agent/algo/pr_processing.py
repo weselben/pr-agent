@@ -1039,8 +1039,8 @@ def _get_all_deployments(all_models: list[str]) -> list[str]:
     fallback_deployments = settings.get("gomodel.fallback_deployments", None)
     if not fallback_deployments:
         fallback_deployments = settings.get("openai.fallback_deployments", [])
-    if not isinstance(fallback_deployments, list) and fallback_deployments:
-        fallback_deployments = [d.strip() for d in fallback_deployments.split(",")]
+    if isinstance(fallback_deployments, str) and fallback_deployments:
+        fallback_deployments = [item.strip() for item in fallback_deployments.split(",")]
     if fallback_deployments:
         all_deployments = [deployment_id] + fallback_deployments
         if len(all_deployments) < len(all_models):

@@ -28,9 +28,8 @@ FORBIDDEN_ARGS = [
     "--github_app.webhook_secret=secret",
     # base/api URLs (SSRF / redirection style abuses)
     "--github.base_url=https://evil.example",
-    "--litellm.api_base=https://evil.example",
-    "--litellm.api_type=azure",
-    "--litellm.api_version=2024-01-01",
+    "--gomodel.api_base=https://evil.example",
+    "--gomodel.api_key=secret",
     "--jira.jira_base_url=https://evil.example",
     # gitea.web_url is resolved on first use, so a comment could otherwise redirect published links
     "--gitea.web_url=https://evil.example",
@@ -62,7 +61,8 @@ FORBIDDEN_ARGS = [
     # double-underscore variants of the above
     "--github__webhook_secret=secret",
     "--github_app__private_key=xxx",
-    "--litellm__api_base=https://evil.example",
+    "--gomodel__api_base=https://evil.example",
+    "--gomodel__api_key=secret",
     # push_outputs sinks: a PR comment must not be able to enable the feature,
     # redirect the review to another host, or pick the file the run appends to
     "--push_outputs.enable=true",
@@ -171,7 +171,7 @@ FORBIDDEN_ARGS = [
     "--config.branch_issue_regex=^([\\w/.-]+)*!$",
     "--ignore.regex=^([\\w/.-]+)*!$",
     "--config.output_relevant_configurations=true",
-    # Model spend, provider metadata and process-wide LiteLLM logging stay host-controlled.
+    # Model spend, provider metadata and gateway request logging stay host-controlled.
     "--pr_similar_issue.max_issues_to_scan=100000",
     "--pr_similar_issue__max_issues_to_scan=100000",
     '--pr_similar_issue={"max_issues_to_scan": 100000}',
@@ -184,16 +184,16 @@ FORBIDDEN_ARGS = [
     "--openrouter.reasoning_max_tokens=100000",
     "--openrouter__reasoning_max_tokens=100000",
     '--openrouter={"reasoning_max_tokens": 100000}',
-    "--litellm.add_session_id_to_requests=true",
-    "--litellm__add_session_id_to_requests=true",
-    '--litellm={"add_session_id_to_requests": true}',
+    "--gomodel.add_session_id_to_requests=true",
+    "--gomodel__add_session_id_to_requests=true",
+    '--gomodel={"add_session_id_to_requests": true}',
     "--config.add_user_to_requests=true",
     "--config__add_user_to_requests=true",
     '--config={"add_user_to_requests": true}',
-    "--litellm.turn_off_message_logging=true",
-    "--LITELLM.TURN_OFF_MESSAGE_LOGGING=true",
-    "--litellm__turn_off_message_logging=true",
-    '--litellm={"turn_off_message_logging": true}',
+    "--gomodel.turn_off_message_logging=true",
+    "--GOMODEL.TURN_OFF_MESSAGE_LOGGING=true",
+    "--gomodel__turn_off_message_logging=true",
+    '--gomodel={"turn_off_message_logging": true}',
     # section-level mapping values on sections that are not host-only themselves:
     # the dotted keys below are all rejected, so their {key: value} forms must be too
     '--qdrant={url: "https://evil.example", api_key: "x"}',

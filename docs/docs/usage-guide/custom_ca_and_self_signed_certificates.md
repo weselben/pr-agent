@@ -3,7 +3,7 @@ title: "Custom CA and Self-Signed Certificates"
 sidebar_position: 11
 ---
 
-When PR-Agent runs behind a corporate TLS-inspecting proxy or against servers using self-signed certificates, HTTPS calls to the LLM provider and git operations can fail with `certificate verify failed` errors. The fix requires two pieces: telling the HTTP clients which CA bundle to trust, and making LiteLLM use a transport that honours that bundle.
+When PR-Agent runs behind a corporate TLS-inspecting proxy or against servers using self-signed certificates, HTTPS calls to the model gateway and git operations can fail with `certificate verify failed` errors. The fix requires two pieces: telling the HTTP clients which CA bundle to trust, and making the gateway's HTTP client honour that bundle.
 
 ## Environment variables for CA trust
 
@@ -28,25 +28,24 @@ Python [`requests`](https://requests.readthedocs.io/en/latest/user/advanced/#ssl
 
 These variables are read from the process environment, so they must be exported in the runner or shell profile; a `.secrets.toml` `[env]` section does **not** reach `os.environ` and cannot set them.
 
-## LiteLLM transport fallback
+## Gateway transport configuration
 
-By default LiteLLM uses aiohttp for HTTP calls, and aiohttp does not honour the standard CA environment variables. Setting `litellm.disable_aiohttp` makes LiteLLM fall back to httpx, which reads `SSL_CERT_FILE` (and `SSL_CERT_DIR`). httpx does not read `REQUESTS_CA_BUNDLE`, so the LLM call needs `SSL_CERT_FILE` specifically.
+PR-Agent and the gateway open two HTTPS connections, and they use separate CA configuration:
 
-```toml
-[litellm]
-disable_aiohttp = true
-```
-
-This setting is read once when the LiteLLM handler initialises, so it must be present before the process starts (runner environment or `.secrets.toml`, not a runtime override).
+- **PR-Agent to gateway:** the PR-Agent process's `AsyncOpenAI` client reads the standard CA
+  environment variables. Export `SSL_CERT_FILE` (and `SSL_CERT_DIR` when needed) on the PR-Agent
+  runner; it does not read `REQUESTS_CA_BUNDLE` for this call.
+- **Gateway to provider:** configure the gateway process's transport and CA bundle separately. This
+  controls only the gateway-to-provider connection and must be present before the gateway starts.
 
 ## Scope of `gitlab.ssl_verify`
 
-The `gitlab.ssl_verify` setting (or `gitlab__SSL_VERIFY` environment variable) is passed only to the python-gitlab client that talks to the GitLab API. It does **not** affect the LLM call, git clone operations, or any other HTTPS client in the process. If you are seeing certificate errors from LiteLLM or git clone, use the environment variables above instead.
+The `gitlab.ssl_verify` setting (or `gitlab__SSL_VERIFY` environment variable) is passed only to the python-gitlab client that talks to the GitLab API. It does **not** affect the model call, git clone operations, or any other HTTPS client in the process. If you are seeing certificate errors from the gateway or git clone, use the environment variables above instead.
 
 ## Putting it all together
 
 For a runner behind a corporate proxy with a custom CA:
 
 1. Export `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` pointing to your CA bundle. `GIT_SSL_CAINFO` covers git only.
-2. Set `litellm.disable_aiohttp = true` in your configuration.
+2. Configure the gateway's transport for its provider-side CA bundle.
 3. If you also use the GitLab API, keep `gitlab.ssl_verify` pointed at the same bundle for the python-gitlab client.

@@ -2,8 +2,8 @@
 
 loguru formats the message with `str.format(*args, **kwargs)` as soon as a keyword argument
 is passed, so `get_logger().error(f"... {e}", artifact=...)` re-formats text that already
-carries the exception. Every PyGithub error renders as `<status> <json body>` and LiteLLM
-wraps the provider's JSON, so the braces in that text turn the handler into the failure.
+carries the exception. Every provider error renders as `<status> <json body>` or wraps JSON,
+so braces in that text can otherwise turn the handler into the failure.
 """
 import os
 import subprocess

@@ -5,7 +5,6 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-import pr_agent.algo.ai_handlers.litellm_ai_handler as litellm_handler
 import pr_agent.algo.ai_handlers.openai_ai_handler as openai_handler
 from pr_agent.log import get_logger
 
@@ -18,7 +17,7 @@ SECRETS = (SYSTEM_SECRET, USER_SECRET, RESPONSE_SECRET)
 class FakeSettings:
     def __init__(self, opt_out):
         self.openai = SimpleNamespace(key="test-key")
-        self._values = {"LITELLM.TURN_OFF_MESSAGE_LOGGING": opt_out}
+        self._values = {"GOMODEL.TURN_OFF_MESSAGE_LOGGING": opt_out}
 
     def get(self, key, default=None):
         return self._values.get(key, default)
@@ -30,7 +29,7 @@ def handler_logs(monkeypatch):
         settings = FakeSettings(opt_out)
         monkeypatch.setenv("OPENAI_API_KEY", "test-key")
         monkeypatch.setattr(openai_handler, "get_settings", lambda: settings)
-        monkeypatch.setattr(litellm_handler, "global_settings", FakeSettings(False))
+        monkeypatch.setattr(openai_handler, "global_settings", FakeSettings(False))
         message = SimpleNamespace(content=RESPONSE_SECRET)
         choice = SimpleNamespace(message=message, finish_reason="stop")
         response = SimpleNamespace(choices=[choice], usage=None)

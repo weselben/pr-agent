@@ -192,7 +192,7 @@ async def test_repo_settings_false_strings_read_false_in_stub_command(monkeypatc
     # Same guard as the comment-args test: every key in the repo file was
     # "false", so each must read False, not its TOML default — except host-only
     # keys, which apply_repo_settings deliberately ignores (e.g.
-    # GITHUB_APP.OVERRIDE_DEPLOYMENT_TYPE and LITELLM.SUPPRESS_DEBUG_INFO are
+    # GITHUB_APP.OVERRIDE_DEPLOYMENT_TYPE and GOMODEL.TURN_OFF_MESSAGE_LOGGING are
     # host concerns; a repo file must not flip them). Those must still read
     # their TOML default, never a string.
     overridable = {

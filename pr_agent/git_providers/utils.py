@@ -331,6 +331,13 @@ def _apply_settings_from_bytes(data: bytes, label: str):
             if not contents:
                 continue
             section_name = section.upper()
+            if section_name == "GOMODEL" and "turn_off_message_logging" in contents:
+                contents = dict(contents)
+                contents["turn_off_message_logging"] = _as_bool_setting(
+                    contents["turn_off_message_logging"],
+                    default=False,
+                    setting_name="GOMODEL.TURN_OFF_MESSAGE_LOGGING",
+                )
             section_dict = copy.deepcopy(get_settings().as_dict().get(section_name, {}))
             _merge_section_keys(section_dict, contents)
             get_settings().unset(section_name)
@@ -355,10 +362,10 @@ def _extra_config_disables_message_logging(contents: dict | None) -> bool:
         return False
     disabled = False
     for section, values in contents.items():
-        if section.lower() == "litellm" and isinstance(values, dict):
+        if section.lower() == "gomodel" and isinstance(values, dict):
             for key, value in values.items():
                 if key.lower() == "turn_off_message_logging":
-                    disabled = _as_bool_setting(value, setting_name="LITELLM.TURN_OFF_MESSAGE_LOGGING")
+                    disabled = _as_bool_setting(value, setting_name="GOMODEL.TURN_OFF_MESSAGE_LOGGING")
     return disabled
 
 
@@ -393,7 +400,7 @@ def apply_host_settings():
                         except Exception as error:
                             get_logger().error(f"Failed to remove temp extra config {extra_path}: {error}")
             # Only elevate an effective opt-out that originated in trusted host TOML.
-            key = "LITELLM.TURN_OFF_MESSAGE_LOGGING"
+            key = "GOMODEL.TURN_OFF_MESSAGE_LOGGING"
             if (
                 context.exists()
                 and _extra_config_disables_message_logging(trusted_settings)

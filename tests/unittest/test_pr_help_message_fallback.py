@@ -40,7 +40,7 @@ def help_command(tmp_path, monkeypatch):
     }
     snapshot = snapshot_settings([
         *overrides, "pr_help_prompts.system", "pr_help_prompts.user",
-        "litellm.custom_llm_provider", "config.custom_model_max_tokens",
+        "gomodel.custom_llm_provider", "config.custom_model_max_tokens",
     ])
     for key, value in overrides.items():
         get_settings().set(key, value)
@@ -465,7 +465,7 @@ def test_prompt_budget_uses_handler_reported_output_limit(help_command, monkeypa
 @pytest.mark.parametrize("reserve, expected", [(4096, 922000), (128000, 922000), (200000, 850000)])
 def test_help_budget_honors_native_gpt6_input_ceiling(help_command, monkeypatch, model, reserve, expected):
     command, _, _ = help_command
-    get_settings().set("litellm.custom_llm_provider", "openai")
+    get_settings().set("gomodel.custom_llm_provider", "openai")
     get_settings().set("config.custom_model_max_tokens", 0)
     command.ai_handler.get_output_token_reserve = Mock(return_value=reserve)
 

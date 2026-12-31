@@ -41,7 +41,7 @@ def restore_cli_settings():
 def _run_with_result(monkeypatch, result, *, propagate_command_errors, recorded_failure=False):
     fake_settings = SimpleNamespace(
         config={"propagate_command_errors": propagate_command_errors},
-        litellm={},
+        gomodel={},
         set=MagicMock(),
     )
 
@@ -125,7 +125,7 @@ def test_run_does_not_inherit_caller_or_previous_command_failure(monkeypatch):
 def test_run_reads_effective_setting_after_dispatch(monkeypatch):
     fake_settings = SimpleNamespace(
         config={"propagate_command_errors": False},
-        litellm={},
+        gomodel={},
         set=MagicMock(),
     )
 

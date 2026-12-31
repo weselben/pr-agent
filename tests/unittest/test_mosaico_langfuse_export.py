@@ -50,21 +50,21 @@ def test_langfuse_exports_existing_spans_and_preserves_trace_context(monkeypatch
                 "mosaico-root-task-name": "export-test",
             }
             with langfuse_span(metadata, "test-session"):
-                for scope in ("litellm", "framework", "a2a-python-sdk", "a2a-python-sdk-child"):
+                for scope in ("gomodel", "framework", "a2a-python-sdk", "a2a-python-sdk-child"):
                     with provider.get_tracer(scope).start_as_current_span(f"operation-{scope}"):
                         pass
 
             client.flush()
             spans = {span.name: span for span in exporter.get_finished_spans()}
             assert set(spans) == {
-                AGENT_NAME, "operation-litellm", "operation-framework", "operation-a2a-python-sdk-child"
+                AGENT_NAME, "operation-gomodel", "operation-framework", "operation-a2a-python-sdk-child"
             }
             root = spans[AGENT_NAME]
             assert root.context.trace_id == int("123e4567e89b12d3a456426614174000", 16)
             assert root.parent.span_id == int("8899aabbccddeeff", 16)
             assert root.attributes["session.id"] == "test-session"
             assert root.attributes["langfuse.trace.name"] == "export-test"
-            for name in ("litellm", "framework", "a2a-python-sdk-child"):
+            for name in ("gomodel", "framework", "a2a-python-sdk-child"):
                 assert spans[f"operation-{name}"].context.trace_id == root.context.trace_id
                 assert spans[f"operation-{name}"].parent.span_id == root.context.span_id
         finally:

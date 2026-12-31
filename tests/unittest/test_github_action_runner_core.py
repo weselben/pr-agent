@@ -120,7 +120,7 @@ async def test_direct_auto_command_normalizes_publish_output(value, expected):
 
 @pytest.mark.asyncio
 async def test_direct_auto_command_exposes_pr_url_for_session_id():
-    from pr_agent.algo.ai_handlers.litellm_ai_handler import LiteLLMAIHandler
+    from pr_agent.algo.ai_handlers.gomodel_ai_handler import GoModelAIHandler
 
     observed = []
 
@@ -129,7 +129,7 @@ async def test_direct_auto_command_exposes_pr_url_for_session_id():
             pass
 
         async def run(self):
-            observed.append(LiteLLMAIHandler._capture_log_context("probe", "test probe").get("pr_url"))
+            observed.append(GoModelAIHandler._capture_log_context("probe", "test probe").get("pr_url"))
 
     await github_action_runner._run_auto_command(AutoCommand, "https://example/pr/1")
 
@@ -2256,7 +2256,7 @@ def test_repo_settings_load_from_the_url_the_commands_use(event_name, payload, e
 
 @pytest.mark.asyncio
 async def test_trusted_host_settings_reach_the_settings_the_run_is_copied_from(monkeypatch):
-    # The options LiteLLM reads from the process-wide settings must still see the trusted host layer,
+    # Options read from process-wide settings must still see the trusted host layer,
     # and the run's own apply_repo_settings() must reuse the payload instead of fetching it again.
     get_settings().get("config")  # Initialize Dynaconf before copying its loaded sections.
     settings = copy.deepcopy(get_settings())
@@ -2268,21 +2268,21 @@ async def test_trusted_host_settings_reach_the_settings_the_run_is_copied_from(m
 
     def urlopen(request, timeout):
         fetches.append(request.full_url)
-        return io.BytesIO(b'[litellm]\nsuccess_callback = ["langsmith"]\n')
+        return io.BytesIO(b'[config]\nnum_retries = 7\n')
 
     monkeypatch.setattr(git_utils, "urlopen", urlopen)
     seen = []
 
     async def run_action():
         git_utils.apply_host_settings()  # apply_repo_settings() applies the host layer first
-        seen.append(get_settings().litellm.get("success_callback"))
+        seen.append(get_settings().config.get("num_retries"))
 
     monkeypatch.setattr(github_action_runner, "run_action", run_action)
 
     await github_action_runner._run_action_in_scope()
 
-    assert seen == [["langsmith"]]
-    assert settings.litellm.get("success_callback") == ["langsmith"]
+    assert seen == [7]
+    assert settings.config.get("num_retries") == 7
     assert fetches == [host_url]
 
 

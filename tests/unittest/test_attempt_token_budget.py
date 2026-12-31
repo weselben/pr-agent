@@ -2,7 +2,6 @@ from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-import litellm
 import pytest
 
 import pr_agent.algo.token_budget as token_budget_module
@@ -26,12 +25,6 @@ def test_unresolved_model_attempt_requires_explicit_input_limit(monkeypatch, cus
     settings = SimpleNamespace(config=SimpleNamespace(custom_model_max_tokens=custom_limit, max_model_tokens=32000))
     monkeypatch.setattr(token_budget_module, "get_settings", lambda: settings)
 
-    def unavailable_metadata(*_args):
-        if custom_limit:
-            pytest.fail("Explicit input limit must bypass metadata lookup")
-        raise ValueError("Model metadata unavailable")
-
-    monkeypatch.setattr(litellm, "get_model_info", unavailable_metadata)
     if not custom_limit:
         with pytest.raises(Exception, match="custom_model_max_tokens"):
             token_budget_module.AttemptTokenBudget.for_attempt("openrouter/unmapped-model", FakeTokenHandler())
@@ -210,7 +203,7 @@ def test_native_gpt6_input_ceiling_is_independent_of_output_reserve(
 ):
     settings = SimpleNamespace(
         config=SimpleNamespace(custom_model_max_tokens=0, max_model_tokens=0),
-        litellm=SimpleNamespace(custom_llm_provider=provider),
+        gomodel=SimpleNamespace(custom_llm_provider=provider),
     )
     monkeypatch.setattr(token_budget_module, "get_settings", lambda: settings)
     budget = token_budget_module.AttemptTokenBudget.for_attempt(
@@ -230,7 +223,7 @@ def test_native_gpt6_input_ceiling_is_independent_of_output_reserve(
 def test_gpt6_input_ceiling_applies_with_global_cap_bypass(monkeypatch, model):
     settings = SimpleNamespace(
         config=SimpleNamespace(custom_model_max_tokens=0, max_model_tokens=32000),
-        litellm=SimpleNamespace(custom_llm_provider="openai"),
+        gomodel=SimpleNamespace(custom_llm_provider="openai"),
     )
     monkeypatch.setattr(token_budget_module, "get_settings", lambda: settings)
     budget = token_budget_module.AttemptTokenBudget.for_attempt(
@@ -245,7 +238,7 @@ def test_gpt6_input_ceiling_applies_with_global_cap_bypass(monkeypatch, model):
 def test_custom_gpt6_budget_uses_custom_capacity_without_native_input_ceiling(monkeypatch, provider):
     settings = SimpleNamespace(
         config=SimpleNamespace(custom_model_max_tokens=16000, max_model_tokens=0),
-        litellm=SimpleNamespace(custom_llm_provider=provider),
+        gomodel=SimpleNamespace(custom_llm_provider=provider),
     )
     monkeypatch.setattr(token_budget_module, "get_settings", lambda: settings)
     budget = token_budget_module.AttemptTokenBudget.for_attempt("gpt-6-sol", FakeTokenHandler())
@@ -257,12 +250,12 @@ def test_custom_gpt6_budget_uses_custom_capacity_without_native_input_ceiling(mo
 def test_input_ceiling_is_frozen_and_rejects_required_prompt_at_boundary(monkeypatch):
     settings = SimpleNamespace(
         config=SimpleNamespace(custom_model_max_tokens=0, max_model_tokens=0),
-        litellm=SimpleNamespace(custom_llm_provider="openai"),
+        gomodel=SimpleNamespace(custom_llm_provider="openai"),
     )
     monkeypatch.setattr(token_budget_module, "get_settings", lambda: settings)
     handler = FakeTokenHandler(prompt_tokens=922000)
     budget = token_budget_module.AttemptTokenBudget.for_attempt("gpt-6-sol", handler)
-    settings.litellm.custom_llm_provider = "ollama"
+    settings.gomodel.custom_llm_provider = "ollama"
 
     assert budget.max_input_tokens == 922000
     assert budget.available_tokens(4096) == 0
@@ -275,7 +268,7 @@ def test_input_ceiling_is_frozen_and_rejects_required_prompt_at_boundary(monkeyp
 def test_aiohttp_prefixed_input_budget_honors_actual_route(monkeypatch, model, provider, ceiling):
     settings = SimpleNamespace(
         config=SimpleNamespace(custom_model_max_tokens=1000000, max_model_tokens=0),
-        litellm=SimpleNamespace(custom_llm_provider=provider),
+        gomodel=SimpleNamespace(custom_llm_provider=provider),
     )
     monkeypatch.setattr(token_budget_module, "get_settings", lambda: settings)
     budget = token_budget_module.AttemptTokenBudget.for_attempt(f"aiohttp_openai/{model}", FakeTokenHandler())
@@ -617,6 +610,25 @@ def test_fit_optional_text_suffix_cut_drops_dangling_multibyte_fragments(monkeyp
 
     assert "\ufffd" not in fitted.optional_text
     assert fitted.optional_text.startswith(token_budget_module.DEFAULT_TRUNCATION_MARKER)
+    assert len(fitted.optional_text) < len(optional_text)
+
+
+def test_fit_optional_text_preserves_text_with_approximate_encoder():
+    handler = FakeTokenHandler()
+    handler.encoder = token_handler_module._ApproximateTokenEncoder()
+    budget = token_budget_module.AttemptTokenBudget("attempt-model", handler, handler, 160)
+    optional_text = "x" * 1200
+
+    fitted = budget.fit_optional_text(
+        optional_text,
+        lambda optional: ("sys", optional),
+        ai_handler=object(),
+        default_output_tokens=1,
+    )
+
+    assert fitted.optional_text.startswith("x")
+    assert fitted.optional_text.endswith(token_budget_module.DEFAULT_TRUNCATION_MARKER)
+    assert len(fitted.optional_text) > len(token_budget_module.DEFAULT_TRUNCATION_MARKER)
     assert len(fitted.optional_text) < len(optional_text)
 
 

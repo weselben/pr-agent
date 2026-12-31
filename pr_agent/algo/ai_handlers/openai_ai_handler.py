@@ -2,15 +2,28 @@ from os import environ
 
 import openai
 from openai import AsyncOpenAI
+from starlette_context import context
 from tenacity import retry, retry_if_exception_type, retry_if_not_exception_type, stop_after_attempt
 
 from pr_agent.algo.ai_handlers.base_ai_handler import BaseAiHandler
-from pr_agent.algo.ai_handlers.litellm_ai_handler import _message_logging_disabled
 from pr_agent.algo.run_details import record_ai_call
-from pr_agent.config_loader import get_settings
+from pr_agent.algo.setting_utils import _as_bool_setting
+from pr_agent.config_loader import get_settings, global_settings
 from pr_agent.log import get_logger
 
 OPENAI_RETRIES = 5
+
+
+def _message_logging_disabled(settings) -> bool:
+    """Whether prompts and responses are omitted from PR-Agent debug logs."""
+    active_settings = settings or get_settings()
+    key = "GOMODEL.TURN_OFF_MESSAGE_LOGGING"
+    if context.exists() and context.get("_pr_agent_host_message_logging_disabled", False):
+        return True
+    return any(
+        _as_bool_setting(source.get(key, False), setting_name=key)
+        for source in (global_settings, active_settings)
+    )
 
 
 class OpenAIHandler(BaseAiHandler):
@@ -52,7 +65,7 @@ class OpenAIHandler(BaseAiHandler):
             if img_path:
                 get_logger().warning(f"Image path is not supported for OpenAIHandler. Ignoring image path: {img_path}")
             # Prompts and responses carry the PR diff: keep them at DEBUG and honor the
-            # message-logging opt-out, as the LiteLLM handler does.
+            # message-logging opt-out, as the GoModel handler does.
             hide_message_logs = _message_logging_disabled(get_settings())
             if not hide_message_logs:
                 get_logger().debug("Prompts", artifact={"system": system, "user": user})

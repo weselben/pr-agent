@@ -30,10 +30,13 @@ These variables are read from the process environment, so they must be exported 
 
 ## Gateway transport configuration
 
-The gateway's HTTP client reads the standard CA environment variables. Configure its transport and
-CA behaviour in the gateway's own configuration so the model request honours `SSL_CERT_FILE` (and
-`SSL_CERT_DIR`); httpx does not read `REQUESTS_CA_BUNDLE`, so the model call needs `SSL_CERT_FILE`
-specifically. That configuration must be present before the gateway process starts.
+PR-Agent and the gateway open two HTTPS connections, and they use separate CA configuration:
+
+- **PR-Agent to gateway:** the PR-Agent process's `AsyncOpenAI` client reads the standard CA
+  environment variables. Export `SSL_CERT_FILE` (and `SSL_CERT_DIR` when needed) on the PR-Agent
+  runner; it does not read `REQUESTS_CA_BUNDLE` for this call.
+- **Gateway to provider:** configure the gateway process's transport and CA bundle separately. This
+  controls only the gateway-to-provider connection and must be present before the gateway starts.
 
 ## Scope of `gitlab.ssl_verify`
 
@@ -44,5 +47,5 @@ The `gitlab.ssl_verify` setting (or `gitlab__SSL_VERIFY` environment variable) i
 For a runner behind a corporate proxy with a custom CA:
 
 1. Export `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` pointing to your CA bundle. `GIT_SSL_CAINFO` covers git only.
-2. Configure the gateway's transport so the model request honours `SSL_CERT_FILE`.
+2. Configure the gateway's transport for its provider-side CA bundle.
 3. If you also use the GitLab API, keep `gitlab.ssl_verify` pointed at the same bundle for the python-gitlab client.

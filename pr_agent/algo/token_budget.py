@@ -260,15 +260,18 @@ def get_max_tokens(
 async def prepare_model_token_limits(ai_handler, model: str) -> None:
     """Prepare optional model metadata before synchronous prompt budgeting."""
     if gomodel_tokens.is_gomodel_model(model):
-        if _resolve_max_tokens(model, True) is not None:
-            return
+        has_custom_limit = _resolve_max_tokens(model, True) is not None
         try:
             metadata = await gomodel_tokens.fetch_model_metadata(model)
         except Exception as error:
+            if has_custom_limit:
+                return
             raise ModelContextPreparationError(
                 f"GoModel model metadata is unavailable for '{model}' ({type(error).__name__})"
             ) from error
         if metadata.context_window <= 0:
+            if has_custom_limit:
+                return
             raise ModelContextPreparationError(f"GoModel has no context window for '{model}'")
         return
 

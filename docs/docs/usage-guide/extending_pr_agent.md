@@ -26,18 +26,14 @@ take extended thinking. For Claude models with provider-prefixed aliases
 in `_CLAUDE_MODEL_FAMILIES` to expand them across registries automatically.
 Other models can be added directly to the matching list.
 
-Temperature support is decided at runtime from the gateway's model metadata (see
-the temperature handling in `pr_agent/algo/ai_handlers/gomodel_ai_handler.py`).
-Models that must never receive the temperature parameter are listed in
-`config.no_temperature_models` in `configuration.toml`; adaptive-thinking Claude
-models (Opus 4.7/4.8, Opus/Sonnet/Fable 5.x and Haiku 5.5) never receive it.
+Temperature suppression is driven by `config.custom_reasoning_model` and
+`config.no_temperature_models` when PR-Agent builds the payload. Models that must never receive
+the temperature parameter are listed in `config.no_temperature_models` in `configuration.toml`;
+adaptive-thinking Claude models (Opus 4.7/4.8, Opus/Sonnet/Fable 5.x and Haiku 5.5) never receive it.
 
-Context windows are registered in `MAX_TOKENS` in `pr_agent/algo/__init__.py`:
-Claude model families declared in `_CLAUDE_MODEL_FAMILIES` populate their
-aliases automatically. For other models, add the model name and its
-context-window token count to `MAX_TOKENS`, or set `config.custom_model_max_tokens`
-in `configuration.toml`. Without either, `get_max_tokens()` falls back to the gateway's
-metadata and raises only if it cannot resolve a positive limit.
+For gateway-routed models, set `config.custom_model_max_tokens` or rely on GoModel metadata fetched
+by `prepare_model_token_limits()`. `MAX_TOKENS` applies only to models outside the gateway. Callers
+resolving limits outside a command should call `prepare_model_token_limits()` first.
 
 Verify with `PYTHONPATH=. uv run pytest tests/unittest`.
 

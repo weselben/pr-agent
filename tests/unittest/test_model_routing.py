@@ -89,6 +89,17 @@ def test_gomodel_fallback_deployments_stay_paired_with_fallback_models(settings)
     ]
 
 
+def test_empty_openai_fallback_deployments_reuse_primary_deployment(settings):
+    settings.set("openai.deployment_id", "azure-primary")
+    settings.set("openai.fallback_deployments", "")
+
+    assert _get_all_deployments(["azure/model-a", "azure/model-b", "azure/model-c"]) == [
+        "azure-primary",
+        "azure-primary",
+        "azure-primary",
+    ]
+
+
 def _models_tried(git_provider, model_type=ModelType.REGULAR, fail=()):
     calls = []
 

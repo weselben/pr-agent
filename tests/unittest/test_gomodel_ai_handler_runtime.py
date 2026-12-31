@@ -612,6 +612,33 @@ def test_claude_extended_thinking_controls_configure_budget(fake_settings):
     assert payload["temperature"] == 1
 
 
+def test_claude_extended_thinking_preserves_openrouter_output_cap(fake_settings):
+    fake_settings.config.values["enable_claude_extended_thinking"] = True
+    fake_settings.config.values["claude_extended_thinking_models_override"] = ["test-model"]
+    fake_settings.config.values["max_output_tokens"] = 0
+    fake_settings.values["openrouter.max_tokens"] = 2048
+    handler = gomodel_ai_handler.GoModelAIHandler()
+    payload = {"model": "openrouter/test-model", "max_tokens": 2048}
+
+    assert handler._resolve_output_token_limit("openrouter/test-model") == 2048
+    payload = handler._configure_claude_extended_thinking("openrouter/test-model", payload)
+
+    assert payload["max_tokens"] == 2048
+
+
+def test_claude_extended_thinking_rejects_cap_below_budget(fake_settings):
+    fake_settings.config.values["enable_claude_extended_thinking"] = True
+    fake_settings.config.values["claude_extended_thinking_models_override"] = ["test-model"]
+    fake_settings.config.values["max_output_tokens"] = 0
+    fake_settings.values["openrouter.max_tokens"] = 250
+    handler = gomodel_ai_handler.GoModelAIHandler()
+    payload = {"model": "openrouter/test-model", "max_tokens": 250}
+    handler._claude_thinking_controls["extended_thinking_budget_tokens"] = 1000
+
+    with pytest.raises(ValueError, match="Resolved max output tokens"):
+        handler._configure_claude_extended_thinking("openrouter/test-model", payload)
+
+
 def test_output_token_reserve_uses_metadata_or_default(fake_settings, monkeypatch):
     fake_settings.config.values["max_output_tokens"] = 0
     handler = gomodel_ai_handler.GoModelAIHandler()

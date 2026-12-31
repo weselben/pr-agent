@@ -24,8 +24,9 @@ def _settings(model="primary-model", estimate_factor=0, openai_key=None, anthrop
     )
 
 
-def _patch_gomodel_count(monkeypatch, count_input_tokens=None):
+def _patch_gomodel_count(monkeypatch, count_input_tokens=None, *, gateway_owned=True):
     mock = count_input_tokens or AsyncMock()
+    monkeypatch.setattr(token_handler.gomodel_tokens, "is_gomodel_model", lambda model: gateway_owned)
     monkeypatch.setattr(token_handler.gomodel_tokens, "count_input_tokens", mock)
     return mock
 
@@ -47,7 +48,7 @@ def test_oversized_claude_patch_falls_back_to_local_estimate(monkeypatch):
     monkeypatch.setattr(
         token_handler, "get_settings", lambda use_context=False: settings
     )
-    mock = _patch_gomodel_count(monkeypatch)
+    mock = _patch_gomodel_count(monkeypatch, gateway_owned=False)
 
     handler = _handler("claude-sonnet-4-6")
     handler.CLAUDE_MAX_CONTENT_SIZE = 3
@@ -240,7 +241,7 @@ def test_force_accurate_uses_gomodel_for_configured_model(monkeypatch):
 def test_force_accurate_local_tokenizer_estimate_applies_factor(monkeypatch):
     settings = _settings(model="claude-opus-4-8", estimate_factor=0.3)
     monkeypatch.setattr(token_handler, "get_settings", lambda use_context=True: settings)
-    mock = _patch_gomodel_count(monkeypatch)
+    mock = _patch_gomodel_count(monkeypatch, gateway_owned=False)
     handler = _handler("claude-opus-4-8")
 
     assert handler.count_tokens("patch", force_accurate=True) == 13
@@ -250,7 +251,7 @@ def test_force_accurate_local_tokenizer_estimate_applies_factor(monkeypatch):
 def test_force_accurate_openai_local_fallback_keeps_exact_openai_count(monkeypatch):
     settings = _settings(model="gpt-4o", estimate_factor=0.3, openai_key="openai-settings-key")
     monkeypatch.setattr(token_handler, "get_settings", lambda use_context=True: settings)
-    mock = _patch_gomodel_count(monkeypatch)
+    mock = _patch_gomodel_count(monkeypatch, gateway_owned=False)
     handler = _handler("gpt-4o")
 
     assert handler.count_tokens("patch", force_accurate=True) == 10
@@ -283,6 +284,27 @@ def test_force_accurate_gomodel_count_timeout_falls_back_to_factor(monkeypatch):
     handler = _handler("gomodel/claude-opus-4-8")
 
     assert handler.count_tokens("patch", force_accurate=True) == 13
+
+
+def test_force_accurate_gomodel_count_accepts_string_timeout(monkeypatch):
+    settings = _settings(model="gomodel/claude-opus-4-8", estimate_factor=0.3, ai_timeout="1")
+    monkeypatch.setattr(token_handler, "get_settings", lambda use_context=True: settings)
+    mock = _patch_gomodel_count(monkeypatch, AsyncMock(return_value=99))
+    handler = _handler("gomodel/claude-opus-4-8")
+
+    assert handler.count_tokens("patch", force_accurate=True) == 99
+    mock.assert_awaited_once()
+
+
+def test_missing_tiktoken_files_fall_back_to_an_approximate_encoder(monkeypatch):
+    monkeypatch.setattr(token_handler.TokenEncoder, "_encoder_instance", None)
+    monkeypatch.setattr(token_handler.TokenEncoder, "_model", None)
+    monkeypatch.setattr(token_handler, "encoding_for_model", MagicMock(side_effect=RuntimeError("no file")))
+    monkeypatch.setattr(token_handler, "get_encoding", MagicMock(side_effect=RuntimeError("no file")))
+
+    encoder = token_handler.TokenEncoder.get_token_encoder("model")
+
+    assert encoder.encode("12345") == [0, 0]
 
 
 def test_await_coroutine_propagates_context_to_worker():

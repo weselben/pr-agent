@@ -25,6 +25,17 @@ def _use_custom_tiktoken_files() -> None:
         os.environ["TIKTOKEN_CACHE_DIR"] = custom_dir
 
 
+class _ApproximateTokenEncoder:
+    """Estimate tokens when tiktoken's encoding files are unavailable."""
+
+    def encode(self, text, *, disallowed_special=None):
+        text = text or ""
+        return [0] * max(1, (len(text.encode("utf-8")) + 3) // 4)
+
+    def decode(self, tokens, errors=None):
+        return ""
+
+
 _use_custom_tiktoken_files()
 
 
@@ -89,9 +100,15 @@ class TokenEncoder:
     @staticmethod
     def _create_encoder(model):
         try:
-            return encoding_for_model(model) if "gpt" in model else get_encoding("o200k_base")
-        except Exception:
+            if "gpt" in model:
+                try:
+                    return encoding_for_model(model)
+                except (KeyError, ValueError):
+                    return get_encoding("o200k_base")
             return get_encoding("o200k_base")
+        except Exception as error:
+            get_logger().warning(f"Tiktoken encoding files unavailable; using approximate estimates: {error}")
+            return _ApproximateTokenEncoder()
 
 
 class TokenHandler:
@@ -200,7 +217,11 @@ class TokenHandler:
             return 0
 
         try:
-            timeout = get_settings().get("config.ai_timeout", 120)
+            raw_timeout = get_settings().get("config.ai_timeout", 120)
+            try:
+                timeout = max(1, int(raw_timeout))
+            except (TypeError, ValueError, OverflowError):
+                timeout = 120
             return await asyncio.wait_for(
                 gomodel_tokens.count_input_tokens(self.model, patch),
                 timeout=timeout,

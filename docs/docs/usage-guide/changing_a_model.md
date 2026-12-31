@@ -124,38 +124,19 @@ PR-Agent also sends this field to fallback models.
 
 ### Azure
 
-To use Azure, set in your `.secrets.toml` (working from CLI), or in the GitHub `Settings > Secrets and variables` (working from GitHub App or GitHub Action):
-
-```toml
-[openai]
-key = "" # your azure api key
-api_type = "azure"
-api_version = '2023-05-15'  # Check Azure documentation for the current API version
-api_base = ""  # The base URL for your Azure OpenAI resource. e.g. "https://<your resource name>.openai.azure.com"
-deployment_id = ""  # The deployment name you chose when you deployed the engine
-```
-
-and set in your configuration file:
+To use Azure, select the gateway's Azure model ID and configure the Azure endpoint, API version,
+credentials, and deployment mapping in the gateway's own provider configuration. PR-Agent does not
+capture Azure credentials or forward `[openai]` settings to Azure.
 
 ```toml
 [config]
-model="" # the OpenAI model you've deployed on Azure (e.g. gpt-4o)
-fallback_models=["..."]
+model = "azure/<deployment-name>" # or the gateway's Azure route identifier
+fallback_models = ["..."]
 ```
 
-Azure AD authentication needs the `azure` extra (`pip install "pr-agent[azure]"`). To use Azure AD (Entra id) based authentication set in your `.secrets.toml` (working from CLI), or in the GitHub `Settings > Secrets and variables` (working from GitHub App or GitHub Action):
-
-```toml
-[azure_ad]
-client_id = ""  # Your Azure AD application client ID
-client_secret = ""  # Your Azure AD application client secret
-tenant_id = ""  # Your Azure AD tenant ID
-api_base = ""  # Your Azure OpenAI service base URL (e.g., https://openai.xyz.com/)
-```
-
-The request-local Azure OIDC bridge captures `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_AUTHORITY_HOST`, `AZURE_SCOPE`, and competing `AZURE_CLIENT_SECRET` / `AZURE_USERNAME` / `AZURE_PASSWORD` settings when the handler is initialized. It preserves native authentication precedence while binding companion credentials and their cache identity to the captured authority; an absent authority uses the Azure public-cloud default, while an empty authority is rejected for companion credentials. The gateway routes Azure requests with its own credential handling; PR-Agent's request-local capture covers only the companion credentials listed above. Keep those sources scoped to the intended workload identity, or use separate gateway identities for distinct workloads.
-
-For Azure routes the gateway applies the captured companion settings consistently across chat and responses paths. Configure complete client-secret or username/password companion credentials; managed identity, certificate, and default credential-chain discovery are not request-isolated and are intentionally unsupported through the companion bridge.
+For Azure AD (Entra ID) authentication, configure the client credentials on the gateway rather than
+in PR-Agent. The gateway supplies the access token to Azure OpenAI; PR-Agent authenticates only to
+the gateway with `gomodel.api_key`.
 
 Passing custom headers to the underlying LLM Model API can be done through `gomodel.extra_headers`.
 
@@ -407,76 +388,19 @@ fallback_models=[]
 Bedrock Mantle uses the same AWS credential sources, but its IAM permissions differ from the classic runtime. See
 the [AWS Mantle inference permissions](https://docs.aws.amazon.com/bedrock/latest/userguide/inference.html).
 
-#### Using IAM Role Credentials (Recommended on AWS Compute)
+#### AWS Credentials
 
-When running PR-Agent on AWS infrastructure (EC2, ECS/Fargate, EKS with IRSA, Lambda, or any self-hosted GitHub Actions runner on AWS), the instance or task already has an IAM role attached. You can use those ambient credentials directly instead of storing long-lived static keys.
+The gateway owns AWS credentials. Configure the AWS region, IAM role, or static credentials in the
+gateway's provider configuration before starting the gateway. PR-Agent authenticates only to the
+gateway with `gomodel.api_key`; it does not discover, refresh, or forward AWS credentials.
 
-Set `AWS_USE_IMDS=true` in the environment. PR-Agent will resolve credentials via boto3's standard provider chain, which handles all AWS compute contexts transparently:
+If the gateway runs on AWS infrastructure, attach the IAM role to the gateway workload and use the
+gateway's AWS provider-chain settings there. Setting `AWS_USE_IMDS=true` on the PR-Agent runner alone
+does not authenticate the gateway to Bedrock.
 
-| Compute context | Mechanism |
-|---|---|
-| EC2 instance with IAM role | IMDSv2 (169.254.169.254) |
-| ECS / Fargate task role | Task metadata endpoint |
-| EKS pod with IRSA | Web identity token + STS |
-| Lambda function | Runtime-injected credentials |
-
-Credential discovery runs during handler initialization. Before each eligible SigV4 request, refresh through the
-same boto3 credentials object runs in a background thread. Non-AWS and bearer-authenticated requests do not trigger
-this refresh. PR-Agent captures the request-local snapshot without writing credentials into the process-wide gateway state
-environment. Constructor discovery and credential-file fingerprinting remain synchronous.
-
-AWS calls using this provider chain remain serialized within a handler, including any static-credential retry.
-Cancelling a request does not stop an already-running boto3 refresh, but its result cannot overwrite the handler's
-credentials or static-fallback decision. A separate lock serializes SDK refreshes, including cancelled callers'
-unfinished work. Refresh uses the event loop's shared default executor: blocked operations and workers waiting for
-the SDK lock after repeated cancellations can delay unrelated executor work and process shutdown. No service-wide
-worker quota or additional SDK timeout is introduced.
-
-The same opt-in is required for other boto3 provider-chain sources, including `AWS_PROFILE` and shared credentials
-files. Deployment-wide `AWS_PROFILE_NAME` and `AWS_ROLE_NAME` selectors are not supported because they can override
-request-local credentials; unset them and use `AWS_USE_IMDS=true` instead.
-
-When upgrading from implicit credential-chain discovery, set `AWS_USE_IMDS=true` explicitly. Without this
-opt-in, PR-Agent only uses complete static credentials from settings or environment credentials captured when the
-handler is initialized; it does not discover a role or profile at request time.
-
-For classic Bedrock, a supported model ARN supplies the request region ahead of environment/settings regions, including during static-credential retries. Converse also uses a captured application inference profile ARN from the gateway's provider routing, or a region/model path when no profile is mapped; Invoke does not derive its region from the separate `model_id`. Otherwise, without `AWS_USE_IMDS=true`, set `aws.AWS_REGION_NAME`, `AWS_REGION_NAME`, `AWS_REGION`, or `AWS_DEFAULT_REGION`. Complete environment credentials alone do not enable region discovery from boto3 profiles or a default region. Static credentials in `[aws]` still require `AWS_REGION_NAME`.
-
-For Bedrock Mantle without IMDS or complete static credentials, the region comes from `BEDROCK_MANTLE_REGION`, `AWS_REGION_NAME`, `aws.AWS_REGION_NAME`, or `AWS_REGION`, then defaults to `us-east-1`; `AWS_DEFAULT_REGION` alone does not change that default. A `BEDROCK_MANTLE_API_BASE` on the standard host `https://bedrock-mantle.<region>.api.aws` supplies the region and overrides these sources; a custom endpoint host does not. Complete static credentials and opted-in boto3 discovery retain the AWS region policy described above.
-
-Without `AWS_USE_IMDS=true`, environment authentication follows the `AWS_SESSION_TOKEN` selection. The legacy `AWS_SECURITY_TOKEN` alias is recognized only by the opted-in boto3 chain, which prefers it over `AWS_SESSION_TOKEN` when both are nonempty.
-
-Bedrock bearer tokens must come from captured credentials rather than process-wide fallback, and `AWS_BEARER_TOKEN_BEDROCK` must be unset for `sagemaker_chat` and `sagemaker_nova` routes.
-
-When resolving credentials through profiles with `AWS_USE_IMDS=true`, PR-Agent does not execute
-`credential_process` in the selected profile or its `source_profile` chain. If such a process is configured,
-PR-Agent uses complete static credentials from `[aws]` (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, and
-`AWS_REGION_NAME`, plus `AWS_SESSION_TOKEN` when required) instead; without them, credential resolution fails.
-This restriction does not apply when using complete environment credentials captured at handler initialization.
-
-Workload token files selected by `AWS_WEB_IDENTITY_TOKEN_FILE`, profile `web_identity_token_file`, or
-`AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE` must be controlled by the deployment, not switched between tenants.
-PR-Agent retains native token reload and credential refresh from the selected source; it does not freeze token
-contents or detect a different identity replacing the contents at the same path. Use separately controlled
-credential sources and appropriate process/container isolation for distinct workload identities, or supply
-explicit request-local credentials. Request-local configuration is not an isolation boundary against arbitrary
-code running in the same process.
-
-Minimal GitHub Actions step for review only (no AWS secret keys required):
-
-```yaml
-- uses: the-pr-agent/pr-agent@main
-  env:
-    GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-    AWS_USE_IMDS: "true"
-    CONFIG__MODEL: "bedrock/us.anthropic.claude-sonnet-4-6"
-    CONFIG__FALLBACK_MODELS: "[]"
-    GITHUB_ACTION_CONFIG__AUTO_DESCRIBE: "false"
-    GITHUB_ACTION_CONFIG__AUTO_IMPROVE: "false"
-    # AWS_REGION_NAME: us-east-1  # optional if the instance metadata provides it
-```
-
-The IAM role must have `bedrock:InvokeModel` permission on the inference profile and its destination foundation models. For the US profile invoked from `us-east-1`, replace `123456789012` with your AWS account ID:
+The gateway workload must have `bedrock:InvokeModel` permission on the inference profile and its
+destination foundation models. For the US profile invoked from `us-east-1`, replace `123456789012`
+with your AWS account ID:
 
 ```json
 {
@@ -491,8 +415,6 @@ The IAM role must have `bedrock:InvokeModel` permission on the inference profile
 }
 ```
 
-If you also configure static keys in `[aws]`, they serve as an automatic fallback when ambient credentials cannot be resolved or a SigV4 call using the opted-in provider chain raises an authentication or permission error. Transient service errors, timeouts, and rate limits keep the ambient credentials for the normal retry path. This applies to Bedrock, Bedrock Mantle, and SageMaker routes, using only the static credentials captured by the handler.
-
 #### Custom Inference Profiles
 
 To invoke an [application inference profile](https://docs.aws.amazon.com/bedrock/latest/userguide/cost-mgmt-application-inference-profiles.html) with a classic `bedrock/` model (for cost allocation tags and other configuration settings), set `model_id` to the profile ARN in your configuration:
@@ -501,12 +423,9 @@ To invoke an [application inference profile](https://docs.aws.amazon.com/bedrock
 [config] # in configuration.toml
 model="bedrock/us.anthropic.claude-sonnet-4-6"
 fallback_models=[]
-
-[aws]
-AWS_ACCESS_KEY_ID="..."
-AWS_SECRET_ACCESS_KEY="..."
-AWS_REGION_NAME="..."
 ```
+
+Configure the AWS credentials and region in the gateway's provider configuration.
 
 Route classic `bedrock/` calls to an application inference profile by mapping the model to the
 profile ARN in the GoModel gateway's provider configuration. Profile-based routing applies only
@@ -549,8 +468,9 @@ claude_adaptive_thinking_models_override = [
 ```
 
 The override is additive, so named Claude models in the same fallback chain continue to use
-built-in detection. PR-Agent also registers each override with the gateway, preventing stale metadata from
-converting the adaptive payload to the legacy `budget_tokens` shape that Bedrock rejects.
+built-in detection. PR-Agent selects adaptive thinking locally when this override matches; it does
+not register the model with the gateway. If the gateway still reports stale or opaque-profile
+metadata, correct that metadata in the gateway's own model configuration.
 
 ARNs only need the override when the suffix is opaque. An ARN that embeds the model family,
 for example `...:inference-profile/us.anthropic.claude-sonnet-5`, normalises to a string the
@@ -616,17 +536,11 @@ PR-Agent reserves output tokens and subtracts fixed prompt tokens before fitting
 the diff, so its usable capacity is lower. Account for these reservations when
 choosing your verified limits.
 
-Provide your API key in `.secrets.toml`:
-
-```toml
-[compactifai]
-key = "..."
-```
-
-Alternatively, set `COMPACTIFAI__KEY` in PR-Agent or `COMPACTIFAI_API_KEY` in the gateway's environment
-environment variable. The configured key takes precedence over the native
-environment variable. The gateway routes CompactifAI requests to `https://api.compactif.ai/v1` automatically;
-no OpenAI API key or endpoint override is required.
+Configure the CompactifAI credentials in the gateway's own provider configuration, for example
+`COMPACTIFAI_API_KEY` in the gateway environment. PR-Agent authenticates to the gateway with
+`gomodel.api_key` and does not capture or forward CompactifAI keys. The gateway routes CompactifAI
+requests to `https://api.compactif.ai/v1` automatically; no OpenAI API key or endpoint override is
+required.
 
 Other [available models](https://docs.compactif.ai/models/) include
 `compactifai/quasar-438b`. When selecting it, include that model ID in
@@ -862,9 +776,16 @@ models; without a working fallback, the command fails.
 `context_length` is the total window, not an independent input ceiling or a backend
 guarantee. Output headroom is reserved separately.
 
-With OpenRouter-routed model IDs through the gateway, native-looking IDs such as
-`openai/...` may need OpenRouter metadata or a verified custom limit rather than
-native-provider SDK fallback. Offline mode does not restore that fallback.
+With OpenRouter-routed model IDs through the gateway, PR-Agent reads the context window from
+GoModel model metadata. It does not query OpenRouter's public endpoint. If GoModel returns no context
+window, set a verified positive `config.custom_model_max_tokens` for that model. Suffixes such as
+`:nitro` or `:floor` are not stripped to inherit a base model's window.
+
+Transport failures and metadata preparation errors try configured fallback models; without a working
+fallback, the command fails.
+
+`context_length` is the total window, not an independent input ceiling or a backend
+guarantee. Output headroom is reserved separately.
 
 Programmatic callers can await `pr_agent.algo.token_budget.prepare_model_token_limits(handler, model)`
 before using `handler.get_model_token_limits(model)` or a handler-backed `AttemptTokenBudget`.

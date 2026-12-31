@@ -294,7 +294,7 @@ class GoModelAIHandler(BaseAiHandler):
         """Return whether gateway metadata or an explicit config entry supports reasoning."""
         if self._grok_reasoning_levels_for(model) is not None:
             return True
-        metadata = get_cached_model_metadata(model)
+        metadata = get_cached_model_metadata(self._gateway_model(model))
         if metadata is not None and metadata.capabilities.get("reasoning") is True:
             return True
         return _model_matches_setting(
@@ -444,7 +444,7 @@ class GoModelAIHandler(BaseAiHandler):
 
     def get_output_token_limit(self, model: str) -> int:
         """Return the output cap that this handler can use for the supplied model."""
-        return self._resolve_output_token_limit(model)
+        return self._resolve_output_token_limit(self._gateway_model(model))
 
     def _apply_openrouter_request_controls(
         self, model: str, extra_body: dict, inherited_reasoning_effort: str | None = None
@@ -598,10 +598,18 @@ class GoModelAIHandler(BaseAiHandler):
     def _configure_claude_extended_thinking(self, model: str, payload: dict) -> dict:
         """Configure Claude extended-thinking parameters for the gateway request."""
         budget_tokens, max_output_tokens = self._get_claude_extended_thinking_limits()
+        final_output_tokens = payload.get("max_tokens", max_output_tokens)
+        if not isinstance(final_output_tokens, int) or isinstance(final_output_tokens, bool) or (
+            final_output_tokens < budget_tokens
+        ):
+            raise ValueError(
+                f"Resolved max output tokens ({final_output_tokens}) must be greater than or equal to "
+                f"extended_thinking_budget_tokens ({budget_tokens})"
+            )
         extra_body = payload.get("extra_body") or {}
         extra_body["thinking"] = {"type": "enabled", "budget_tokens": budget_tokens}
         payload["extra_body"] = extra_body
-        payload["max_tokens"] = max_output_tokens
+        payload.setdefault("max_tokens", max_output_tokens)
         payload["temperature"] = 1
         get_logger().info(
             f"Adding max output tokens {max_output_tokens} to model {model}, "
@@ -611,13 +619,10 @@ class GoModelAIHandler(BaseAiHandler):
 
     def _resolve_output_token_limit(self, model: str) -> int:
         """Return the positive output cap selected by request controls."""
-        if self._claude_thinking_mode(model) == "extended":
-            _, output_tokens = self._get_claude_extended_thinking_limits()
-        else:
-            output_tokens = _coerce_positive_int(self._settings.config.get("max_output_tokens", 0), 0)
-            if output_tokens <= 0:
-                metadata = get_cached_model_metadata(model)
-                output_tokens = metadata.max_output_tokens if metadata else 0
+        output_tokens = _coerce_positive_int(self._settings.config.get("max_output_tokens", 0), 0)
+        if output_tokens <= 0:
+            metadata = get_cached_model_metadata(model)
+            output_tokens = metadata.max_output_tokens if metadata else 0
 
         if model.startswith("openrouter/"):
             openrouter_output_tokens = _coerce_token_value(self._openrouter_controls.get("max_tokens", 0))
@@ -627,10 +632,9 @@ class GoModelAIHandler(BaseAiHandler):
                     if output_tokens > 0
                     else openrouter_output_tokens
                 )
+        if self._claude_thinking_mode(model) == "extended" and output_tokens <= 0:
+            _, output_tokens = self._get_claude_extended_thinking_limits()
         return max(0, output_tokens)
-
-        """Return the output cap that this handler can use for the supplied model."""
-        return self._resolve_output_token_limit(model)
 
     def get_output_token_reserve(self, model: str, default_output_tokens: int) -> int:
         """Return output headroom to reserve while fitting a request prompt."""
@@ -1134,11 +1138,14 @@ class GoModelAIHandler(BaseAiHandler):
                             normalized["function"]["arguments"] += arguments
                     if choice.finish_reason:
                         finish_reason = choice.finish_reason
-        except (httpx.ReadError, httpx.TimeoutException) as error:
-                request = httpx.Request("POST", "https://gomodel.invalid/v1/chat/completions")
-                raise openai.APIError(
-                    f"Streaming model response failed: {error}", request=request, body=None
-                ) from error
+        except httpx.ReadError as error:
+            request = httpx.Request("POST", "https://gomodel.invalid/v1/chat/completions")
+            raise openai.APIError(
+                f"Streaming model response failed: {error}", request=request, body=None
+            ) from error
+        except httpx.TimeoutException as error:
+            request = httpx.Request("POST", "https://gomodel.invalid/v1/chat/completions")
+            raise openai.APITimeoutError(request=request) from error
         finally:
             await self._close_stream(response)
         content = "".join(content_parts)

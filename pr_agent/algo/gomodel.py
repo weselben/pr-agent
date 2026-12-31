@@ -153,9 +153,14 @@ def get_cached_model_metadata(model) -> GoModelModelMetadata | None:
         return _metadata_cache.get(_cache_key(api_base, model, api_key))
 
 
+def _metadata_model_key(model: str) -> str:
+    """Canonicalize the metadata selector shared by preparation and dispatch."""
+    return model.strip().removeprefix(GOMODEL_MODEL_PREFIX)
+
+
 def _cache_key(api_base: str, model: str, api_key: str | None) -> tuple[str, str, str]:
     key_digest = hashlib.sha256((api_key or "").encode("utf-8")).hexdigest()
-    return api_base, model, key_digest
+    return api_base, _metadata_model_key(model), key_digest
 
 
 async def fetch_model_metadata(model) -> GoModelModelMetadata:

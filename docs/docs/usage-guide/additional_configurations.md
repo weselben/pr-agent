@@ -338,9 +338,15 @@ The default log level is "INFO". Set it to "DEBUG" when troubleshooting to inclu
 
 ## Tokenizer files without internet access
 
-PR-Agent counts tokens with [tiktoken](https://github.com/openai/tiktoken), which normally downloads its encoding files from `openaipublic.blob.core.windows.net`. Unless `TIKTOKEN_CACHE_DIR`, `DATA_GYM_CACHE_DIR` or `CUSTOM_TIKTOKEN_CACHE_DIR` is set, PR-Agent points tiktoken at locally bundled encoding files, so no download is needed.
+PR-Agent counts tokens with [tiktoken](https://github.com/openai/tiktoken), which normally downloads
+its encoding files from `openaipublic.blob.core.windows.net`. If tiktoken cannot load `o200k_base`
+because no cache directory is set, the cache is empty, and network access is blocked, PR-Agent falls
+back to an approximate byte-based estimate and logs a warning. This estimate can be less accurate
+than the provider tokenizer.
 
-If you use your own cache directory, set `CUSTOM_TIKTOKEN_CACHE_DIR` and place the encoding files there yourself; tiktoken names each file after the SHA-1 of its original download URL.
+For accurate counts in air-gapped deployments, set `TIKTOKEN_CACHE_DIR` or
+`CUSTOM_TIKTOKEN_CACHE_DIR` and provide the `o200k_base` and `cl100k_base` encoding files before the
+first PR-Agent request; tiktoken names each file after the SHA-1 of its original download URL.
 
 ## Attributing requests to a PR on the provider side
 
